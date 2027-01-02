@@ -74,7 +74,7 @@ A grammar stage is selected by an enum signature such as `MathematicalOperation:
 
 Operations are composed by the orchestration layer. Three shapes are available:
 
-`ComputationPipeline` is a sequential chain. Operations are added by name and run in declaration order. A grammar can be attached; its rules are evaluated before the chain executes, allowing dynamic pre-processing. This is the right choice when the sequence is fixed and linear.
+`ComputationPipeline` is a sequential chain. Operations are added by name and run in declaration order. A grammar can be attached; its rules are evaluated before the chain executes, allowing dynamic pre-processing. An operation may give another type of data than it takes, as long as the next one takes it. This is the right choice when the sequence is fixed and linear.
 
 `ComputeMatrix` is the general engine. It supports arbitrary composition: named operations, typed execute calls, two-op sequential chains, parallel execution across multiple operations on the same input, batch execution across multiple inputs on one operation, and fluent `.with().then().then().to_io()` chains. Crucially, `with_async()` runs an entire chain on a background thread and delivers the result via a completion callback. The matrix owns the future; destruction and `drain_async()` both guarantee completion. The fluent chain is typed end to end: the compiler enforces that each `.then<Op>()` call's input type matches the previous step's output type.
 
@@ -1080,6 +1080,18 @@ pipeline->create_operation<MathematicalTransformer<>>("gain", gain_cfg)
 
 auto result = pipeline->process(input, ExecutionContext{});
 ```
+
+The data may change its type on the way. `InputType` is what the first operation takes and `OutputType` what the last gives:
+
+```cpp
+ComputationPipeline<std::vector<Kakshya::DataVariant>, Kakshya::RegionGroup> voices;
+voices.create_operation<MathematicalTransformer<>>("gain", gain_cfg)
+      .create_operation<RegionPhonemeExtractor>("phonemes");
+
+const Kakshya::RegionGroup spoken = voices.process(input).data;
+```
+
+An operation that does not take what the one before it gives is refused with `std::invalid_argument` when it is added. After a removal that leaves a gap, `process` refuses before anything runs.
 
 Settings are passed when an operation is created. To change one afterwards, use `configure_operation<Op>(name, configurator)`, which hands the operation to the callback as its concrete type.
 

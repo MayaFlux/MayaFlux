@@ -22,8 +22,9 @@ namespace MayaFlux::Yantra {
  * **Grammar Integration**: Uses ComputationGrammar to intelligently select and
  * configure operations based on input data properties and context.
  *
- * **Type Safety**: Template-based design ensures type compatibility between
- * pipeline stages while supporting different input/output types.
+ * **Stages of Any Type**: A stage may give another type of data than it takes, as
+ * long as the next one takes what it gives. InputType is what the first takes and
+ * OutputType what the last gives. A stage that does not fit is refused when added.
  *
  * **Dynamic Configuration**: Operations can be added, configured, and removed
  * at runtime, enabling adaptive processing workflows.
@@ -53,6 +54,15 @@ namespace MayaFlux::Yantra {
  * // Grammar rules are evaluated first, then operation chain executes
  * ```
  *
+ * ### Stages That Change the Data
+ * ```cpp
+ * ComputationPipeline<Picture, Kakshya::RegionGroup> find;
+ * find.create_operation<ContainerInferenceOperation>("encoder", encoding)
+ *     .create_operation<BoxFinder>("boxes");
+ *
+ * const Kakshya::RegionGroup boxes = find.process(camera).data;
+ * ```
+ *
  * ### Dynamic Operation Configuration
  * ```cpp
  * // Configure specific operations by name
@@ -72,8 +82,12 @@ public:
     using output_type = Datum<OutputType>;
     using Operation = ComputeOperation<InputType, OutputType>;
 
-    /** @brief An operation and the name it was added with, which may be empty or repeated. */
-    using Stage = std::pair<std::shared_ptr<Operation>, std::string>;
+    /**
+     * @brief An operation and the name it was added with, which may be empty or repeated.
+     *
+     * get_operation gives it as its own type, and input_kind and output_kind say what it takes and gives.
+     */
+    using Stage = std::pair<std::shared_ptr<OperationBase>, std::string>;
 
     /**
      * @brief Constructor with optional grammar
@@ -108,15 +122,22 @@ public:
      * in the order it was added. Names are optional but recommended for later configuration
      * and debugging.
      *
-     * @note The operation type must be compatible with the pipeline's input/output types
+     * It takes what the last one added gives, or InputType when it is the first.
+     *
+     * @throws std::invalid_argument When there is no operation, or it takes something else.
      */
     template <typename ConcreteOpType>
     ComputationPipeline& add_operation(std::shared_ptr<ConcreteOpType> operation, const std::string& name = "")
     {
-        static_assert(std::is_base_of_v<ComputeOperation<InputType, OutputType>, ConcreteOpType>,
-            "Operation must derive from ComputeOperation");
+        static_assert(std::derived_from<ConcreteOpType, OperationBase>, "Operation must derive from ComputeOperation");
 
-        m_operations.emplace_back(std::static_pointer_cast<ComputeOperation<InputType, OutputType>>(operation), name);
+        if (!operation) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "A pipeline stage requires an operation instance");
+        }
+        const auto given = m_operations.empty() ? OperationBase::kind_of<InputType>() : m_operations.back().first->output_kind();
+        require_fit(given, operation->input_kind(), name);
+        m_operations.emplace_back(std::move(operation), name);
         return *this;
     }
 
@@ -162,35 +183,36 @@ public:
      *    the order they were added, passing output from each stage as input to the next.
      *    Each is given those records among the context's facets that it needs.
      *
-     * 3. **Type Conversion**: Handles type conversion between InputType and OutputType
-     *    when they differ.
+     * The data may change its type from stage to stage, and is OutputType after the last.
+     * Nothing is converted. A matching rule may give any type the first stage takes.
      *
      * The pipeline provides comprehensive error handling with operation-specific error
      * messages that include the operation name for debugging.
      *
-     * @throws std::runtime_error If any operation in the pipeline fails
+     * @throws std::invalid_argument If a stage does not take what the one before it gives, as after a
+     *         removal, or the last does not give OutputType. Nothing has run then.
+     * @throws What an operation in the pipeline throws
      */
     output_type process(const input_type& input, const ExecutionContext& context = {})
     {
         if (!m_grammar->signature().empty()) {
             return process(input, m_grammar->signature(), context);
         }
-        input_type current_data = input;
-        ExecutionContext current_context = context;
+        require_connected();
 
-        if (auto best_rule = m_grammar->find_best_match(current_data, current_context)) {
-            if (auto rule_result = m_grammar->execute_rule(best_rule->name, current_data, current_context)) {
-                auto cast_result = safe_any_cast<input_type>(*rule_result);
-
-                if (cast_result) {
-                    current_data = *cast_result.value;
+        std::any current = input;
+        if (const auto best_rule = m_grammar->find_best_match(current, context)) {
+            if (auto rule_result = m_grammar->execute_rule(best_rule->name, current, context)) {
+                const auto wanted = m_operations.empty() ? OperationBase::kind_of<OutputType>() : m_operations.front().first->input_kind();
+                if (std::type_index(rule_result->type()) == wanted.type) {
+                    current = std::move(*rule_result);
                 } else {
                     MF_ERROR(
                         Journal::Component::Yantra,
                         Journal::Context::Runtime,
-                        "Grammar rule '{}' returned incompatible type: {}",
+                        "Grammar rule '{}' returned a type other than the {} that follows",
                         best_rule->name,
-                        cast_result.error);
+                        wanted.name);
                 }
             }
         }
@@ -198,8 +220,7 @@ public:
         for (const auto& [operation, name] : m_operations) {
             try {
                 operation->hold_needed(context.facets);
-                auto result = operation->apply_operation(current_data);
-                current_data = result;
+                current = operation->apply_any(current);
             } catch (const std::exception& e) {
                 error_rethrow(
                     Journal::Component::Yantra, Journal::Context::Runtime, std::source_location::current(),
@@ -207,12 +228,11 @@ public:
             }
         }
 
-        if constexpr (std::is_same_v<InputType, OutputType>) {
-            return current_data;
-        } else {
-            output_type result;
-            return result;
+        if (auto* out = std::any_cast<output_type>(&current)) {
+            return std::move(*out);
         }
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+            std::source_location::current(), "A pipeline with no stage gives what it is given, which is not {}", OperationBase::kind_of<OutputType>().name);
     }
 
     /**
@@ -408,6 +428,31 @@ public:
     }
 
 private:
+    static void require_fit(const OperationBase::Kind& given, const OperationBase::Kind& taken, const std::string& name)
+    {
+        if (given != taken) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "Pipeline operation '{}' takes {}, and what comes before it gives {}", name, taken.name, given.name);
+        }
+    }
+
+    void require_connected() const
+    {
+        if (m_operations.empty()) {
+            return;
+        }
+        auto given = OperationBase::kind_of<InputType>();
+        for (const auto& [operation, name] : m_operations) {
+            require_fit(given, operation->input_kind(), name);
+            given = operation->output_kind();
+        }
+        if (given != OperationBase::kind_of<OutputType>()) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "Pipeline operation '{}' is the last and gives {}, and the pipeline gives {}",
+                m_operations.back().second, given.name, OperationBase::kind_of<OutputType>().name);
+        }
+    }
+
     std::shared_ptr<ComputationGrammar> m_grammar; ///< Grammar instance for rule-based operation selection
     std::vector<Stage> m_operations; ///< Operations and their names in execution order
 };

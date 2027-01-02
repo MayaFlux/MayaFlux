@@ -100,6 +100,55 @@ template <typename Op>
 using default_config_t = typename detail::SoleConfig<typename Op::supports>::type;
 
 /**
+ * @class OperationBase
+ * @brief An operation whatever it takes and gives, for what holds operations of several types.
+ */
+class OperationBase {
+public:
+    /** @brief The Datum an operation takes or gives. Equal when the type is. */
+    struct Kind {
+        std::type_index type;
+        /** @brief The name of the type of its data. */
+        std::string_view name;
+
+        bool operator==(const Kind& other) const { return type == other.type; }
+    };
+
+    /** @brief The Kind of a Datum of this data. */
+    template <ComputeData Data>
+    [[nodiscard]] static Kind kind_of() { return { .type = typeid(Datum<Data>), .name = Reflect::type_name<Data>() }; }
+
+    virtual ~OperationBase() = default;
+
+    /** @brief What it takes. */
+    [[nodiscard]] virtual Kind input_kind() const = 0;
+
+    /** @brief What it gives. */
+    [[nodiscard]] virtual Kind output_kind() const = 0;
+
+    /**
+     * @brief Run it on a Datum held by an any, as apply_operation does.
+     * @return Its output Datum.
+     * @throws std::invalid_argument When the any does not hold what input_kind() names.
+     */
+    [[nodiscard]] virtual std::any apply_any(const std::any& input) = 0;
+
+    /**
+     * @brief Hold those records among @p facets that this operation needs.
+     *
+     * A matrix, a pipeline and a grammar call it with the facets of a call's ExecutionContext.
+     */
+    virtual void hold_needed(const Facets& facets) = 0;
+
+protected:
+    OperationBase() = default;
+    OperationBase(const OperationBase&) = default;
+    OperationBase(OperationBase&&) noexcept = default;
+    OperationBase& operator=(const OperationBase&) = default;
+    OperationBase& operator=(OperationBase&&) noexcept = default;
+};
+
+/**
  * @class ComputeOperation
  * @brief Base interface for all computational operations in the processing pipeline
  *
@@ -110,7 +159,7 @@ using default_config_t = typename detail::SoleConfig<typename Op::supports>::typ
  * @tparam OutputType The data type produced by this operation, defaults to InputType
  */
 template <ComputeData InputType = std::vector<Kakshya::DataVariant>, ComputeData OutputType = InputType>
-class ComputeOperation {
+class ComputeOperation : public OperationBase {
 public:
     using input_type = Datum<InputType>;
     using output_type = Datum<OutputType>;
@@ -120,7 +169,21 @@ public:
     /**
      * @brief Virtual destructor for proper cleanup of derived classes
      */
-    virtual ~ComputeOperation() = default;
+    ~ComputeOperation() override = default;
+
+    [[nodiscard]] Kind input_kind() const override { return kind_of<InputType>(); }
+
+    [[nodiscard]] Kind output_kind() const override { return kind_of<OutputType>(); }
+
+    [[nodiscard]] std::any apply_any(const std::any& input) override
+    {
+        const auto* typed = std::any_cast<input_type>(&input);
+        if (!typed) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "The input is not the {} this operation takes", input_kind().name);
+        }
+        return apply_operation(*typed);
+    }
 
     /**
      * @brief Public synchronous execution interface
@@ -251,12 +314,7 @@ public:
         m_facets.set(std::move(record));
     }
 
-    /**
-     * @brief Hold those records among @p facets that this operation needs.
-     *
-     * A matrix, a pipeline and a grammar call it with the facets of a call's ExecutionContext.
-     */
-    void hold_needed(const Facets& facets)
+    void hold_needed(const Facets& facets) override
     {
         for (const auto& need : m_needs) {
             need.share(m_facets, facets);
