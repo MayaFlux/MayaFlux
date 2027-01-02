@@ -11,6 +11,7 @@
 
 namespace MayaFlux::Yantra {
 
+class ReadBack;
 class RecordedWork;
 
 /**
@@ -197,6 +198,10 @@ public:
 
     /**
      * @brief Submit what is recorded without waiting. One run is outstanding until take().
+     *
+     * The outputs of the run go to the host with it. Once take() has answered true, read() of an output waits for
+     * nothing. A value the graph only keeps is copied when it is read.
+     *
      * @throws std::logic_error When an earlier submit has not been taken.
      */
     MAYAFLUX_API void submit();
@@ -208,7 +213,7 @@ public:
     [[nodiscard]] MAYAFLUX_API bool ready() const;
 
     /**
-     * @brief Take the outstanding run once it has completed, so that its values can be read without waiting.
+     * @brief Take the outstanding run once it has completed, so that its outputs can be read without waiting.
      * @return False when nothing is outstanding or it has not completed. Never waits.
      */
     MAYAFLUX_API bool take();
@@ -243,6 +248,19 @@ public:
     [[nodiscard]] MAYAFLUX_API Tensor tensor(InferenceGraph::Value value) const;
 
     /**
+     * @brief Part of a value as a tensor, such as one plane or one person of several.
+     *
+     * As above, and only the part is read by the host. Another model takes it where it lies.
+     *
+     * @param value A value the graph keeps or gives out.
+     * @param first Elements of the value before it.
+     * @param layout Shape of the part, contiguous float32, with the roles and the name it is to have.
+     * @return Null where slot is empty.
+     * @throws std::invalid_argument When the value does not hold as much, or the layout is another.
+     */
+    [[nodiscard]] MAYAFLUX_API Tensor tensor(InferenceGraph::Value value, uint64_t first, Kakshya::TensorSpec layout) const;
+
+    /**
      * @brief A weight as a tensor on the device, to be given to another graph on the same kind of queue.
      *
      * It holds the memory, so it outlives this context.
@@ -264,6 +282,12 @@ public:
      * @return Empty where slot is empty.
      */
     [[nodiscard]] MAYAFLUX_API std::vector<float> read(InferenceGraph::Value value);
+
+    /**
+     * @brief As above for count elements from first on. Nothing else is copied.
+     * @throws std::invalid_argument When the value does not hold as many.
+     */
+    [[nodiscard]] MAYAFLUX_API std::vector<float> read(InferenceGraph::Value value, uint64_t first, uint64_t count);
 
     /**
      * @brief Run a graph with one input and one output, and wait for the output.
@@ -337,6 +361,7 @@ private:
 
     /** @brief Upload the values of an input. */
     void give(size_t input, std::vector<uint64_t> shape, std::span<const float> values);
+    void refuse_past(InferenceGraph::Value value, uint64_t first, uint64_t count) const;
     /** @brief Set the stream to this audio, of which the results from lead on are asked for. */
     void give_stream(std::span<const float> audio, uint64_t lead, uint64_t count);
     /** @brief Plan and make room for the inputs that were set. */
@@ -379,6 +404,8 @@ private:
     std::shared_ptr<RecordedWork> m_last;
     std::shared_ptr<RecordedWork> m_run;
     std::shared_ptr<RecordedWork> m_outstanding;
+    /** The outputs submit() sent to the host, by where they lie. */
+    std::map<uint32_t, std::shared_ptr<ReadBack>> m_reading;
     bool m_busy { false };
     /** What the tensors given out of each buffer share, by set and binding. Gone once all of them are. */
     mutable std::map<std::pair<uint32_t, size_t>, std::weak_ptr<const void>> m_given_out;

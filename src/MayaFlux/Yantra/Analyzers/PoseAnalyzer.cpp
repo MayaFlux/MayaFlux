@@ -150,12 +150,7 @@ Kinesis::Vision::VisionAnalysis PoseAnalyzer::finish()
     const auto people = m_follower.accept(run.candidates, found, run.settings.min_joints, run.settings.follow_margin);
     run.analysis.assembly = Kinesis::Vision::without_vision_poses(run.analysis.assembly);
     Kinesis::Vision::add_vision_poses(*run.analysis.assembly, people);
-    std::shared_ptr<Kakshya::TensorContainer> heatmaps;
-    if (!read.empty()) {
-        heatmaps = shared_tensor(m_model->heatmap_buffer(),
-            { read.size(), joints, VitPoseModel::heatmap_height, VitPoseModel::heatmap_width }, "heatmaps");
-    }
-    run.analysis.pose = Kinesis::Vision::PoseAnalysis { .motion = {}, .frame_size = run.frame, .heatmaps = std::move(heatmaps) };
+    run.analysis.pose = Kinesis::Vision::PoseAnalysis { .motion = {}, .frame_size = run.frame, .heatmaps = m_model->heatmap_tensor() };
     return std::move(run.analysis);
 }
 

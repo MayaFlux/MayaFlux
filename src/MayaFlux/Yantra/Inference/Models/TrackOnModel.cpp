@@ -1278,7 +1278,8 @@ std::shared_ptr<Kakshya::TensorContainer> TrackOnModel::feature_plane(uint32_t p
         return nullptr;
     }
     const auto& shape = k_planes[plane < k_planes.size() ? plane : 0];
-    return shared_tensor(feature_buffer(), { k_dim, shape.h, shape.w }, "features_" + std::to_string(plane), plane_offset(plane));
+    return m_impl->features.tensor(m_impl->describing.planes, plane_offset(plane),
+        Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), { k_dim, shape.h, shape.w }, "features_" + std::to_string(plane)));
 }
 
 std::vector<float> TrackOnModel::features(uint32_t plane)
@@ -1292,9 +1293,7 @@ std::vector<float> TrackOnModel::features(uint32_t plane)
             std::source_location::current(), "TrackOnModel: no frame has been run");
     }
     const uint32_t cells = k_planes[plane < 4 ? plane : 0].cells();
-    const auto all = m_impl->features.read(m_impl->describing.planes);
-    const auto first = all.begin() + static_cast<std::ptrdiff_t>(plane_offset(plane));
-    return { first, first + static_cast<std::ptrdiff_t>(static_cast<size_t>(k_dim) * cells) };
+    return m_impl->features.read(m_impl->describing.planes, plane_offset(plane), static_cast<uint64_t>(k_dim) * cells);
 }
 
 } // namespace MayaFlux::Yantra

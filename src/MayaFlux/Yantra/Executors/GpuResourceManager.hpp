@@ -82,6 +82,7 @@ public:
 
 private:
     friend class GpuResourceManager;
+    friend class HostCopy;
 
     explicit SharedSlot(std::shared_ptr<SharedCell> cell);
 
@@ -90,6 +91,33 @@ private:
 
 /** @brief Work of several contexts that goes to the device in order. See Portal::Graphics::CommandRelay::Recording. */
 using GpuDispatchRecorder = Portal::Graphics::CommandRelay::Recording;
+
+/**
+ * @class HostCopy
+ * @brief Part of a shared buffer, copied on the device to memory the host reads fast.
+ *
+ * Memory that shaders use at full speed is read by the host a few bytes at a time over the
+ * bus, so a large result is copied first. The copy goes into a piece of the caller's, in
+ * order with the work that writes the buffer, and holds both memories until it has run.
+ */
+class MAYAFLUX_API HostCopy {
+public:
+    /** @throws std::invalid_argument When the slot is empty or does not hold the bytes. */
+    HostCopy(const SharedSlot& slot, size_t byte_offset, size_t byte_size);
+
+    /** @brief False where the host reads the buffer itself as fast: cached memory, few bytes, or a buffer another queue has. */
+    [[nodiscard]] bool is_needed() const;
+
+    /** @brief Record the copy. Once. */
+    void record(GpuDispatchRecorder::Piece& piece);
+
+    /** @brief The bytes, once the piece has completed, or from the buffer itself when no copy was recorded. False for more than it holds. */
+    [[nodiscard]] bool read(std::span<std::byte> destination) const;
+
+private:
+    struct State;
+    std::shared_ptr<State> m_state;
+};
 
 /**
  * @class GpuResourceManager

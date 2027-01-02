@@ -129,7 +129,7 @@ if (live.take()) {
 }
 ```
 
-`take` never waits: it answers true once the run has finished. One run is outstanding at a time. Keep all of this off the audio thread.
+`take` never waits: it answers true once the run has finished. `submit` sends the outputs to the host with the run, so reading one then waits for nothing. One run is outstanding at a time. Keep all of this off the audio thread.
 
 ### Parts of any size
 
@@ -268,6 +268,13 @@ const auto shared = head.weight(backbone.weight(projection));
 ```
 
 The graph keeps the memory, so the head outlives the backbone. `TrackOnModel` takes the blocks of a `DinoV2Model` this way.
+
+**A part of a result.** One plane, one person or one channel of several goes on by itself, and is read by itself:
+
+```cpp
+const auto plane = first.tensor(features, 3 * cells, TensorSpec::contiguous(TensorDType::of<float>(), { rows, columns }));
+const std::vector<float> values = first.read(features, 3 * cells, cells);
+```
 
 `tensor` gives a value as a `TensorContainer` that stays on the device until something reads it. As long as you hold it, later runs write elsewhere, and it outlives the context. Any thread may read it. `slot` gives the buffer itself to anything else that shares the recording. The next run writes that one again. Call `prepare()` first to have it before the first run.
 

@@ -18,6 +18,8 @@ struct VulkanBufferSlot {
     void* mapped_ptr { nullptr };
     size_t allocated_bytes {};
     uint64_t address {};
+    /** The host reads it uncached, a few bytes at a time over the bus. */
+    bool slow_to_read { false };
 };
 
 //==============================================================================
@@ -148,8 +150,9 @@ namespace {
      *
      * A slot that already holds a buffer has it retired, not freed, since
      * recorded or submitted work may still read it. The size is rounded up to
-     * a multiple of four bytes and the buffer always accepts transfer writes,
-     * so recorded writes and fills can cover any slot.
+     * a multiple of four bytes. The buffer always accepts transfer writes, so
+     * recorded writes and fills can cover any slot, transfer reads, which is
+     * how the host gets at memory it reads slowly, and indirect commands.
      */
     void allocate_slot(vk::Device device, vk::PhysicalDevice phys,
         VulkanBufferSlot& slot, size_t byte_size, const RecordingTarget& target,
@@ -162,7 +165,8 @@ namespace {
 
         vk::BufferCreateInfo bi;
         bi.size = byte_size;
-        bi.usage = extra_usage | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eShaderDeviceAddress;
+        bi.usage = extra_usage | vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst
+            | vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress;
         bi.sharingMode = vk::SharingMode::eExclusive;
         slot.buffer = device.createBuffer(bi);
 
@@ -203,6 +207,7 @@ namespace {
         slot.address = device.getBufferAddress(vk::BufferDeviceAddressInfo { slot.buffer });
         slot.mapped_ptr = device.mapMemory(slot.memory, 0, VK_WHOLE_SIZE);
         slot.allocated_bytes = byte_size;
+        slot.slow_to_read = !(phys.getMemoryProperties().memoryTypes[ai.memoryTypeIndex].propertyFlags & vk::MemoryPropertyFlagBits::eHostCached);
     }
 
     [[nodiscard]] vk::DescriptorType element_type_to_vk(GpuBufferBinding::ElementType et)
@@ -311,16 +316,52 @@ namespace {
         record_transfer_barriers(cmd_id, slot.buffer, false);
     }
 
+    /** Most bytes read straight from memory the host reads slowly. A copy costs a submission. */
+    constexpr size_t k_direct_read_bytes = 1024;
+
+    [[nodiscard]] bool reads_by_copy(const VulkanBufferSlot& slot, size_t byte_size)
+    {
+        return slot.slow_to_read && byte_size > k_direct_read_bytes;
+    }
+
+    /** @brief Record the copy of part of one slot to the start of another, after every earlier write to it. */
+    void record_copy(Portal::Graphics::CommandBufferID cmd_id, const VulkanBufferSlot& from, size_t byte_offset, const VulkanBufferSlot& to, size_t byte_size)
+    {
+        auto& relay = Portal::Graphics::get_command_relay();
+        relay.buffer_barrier(cmd_id, from.buffer,
+            vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eTransferWrite, vk::AccessFlagBits2::eTransferRead,
+            vk::PipelineStageFlagBits2::eComputeShader | vk::PipelineStageFlagBits2::eTransfer, vk::PipelineStageFlagBits2::eTransfer);
+        relay.get_command_buffer(cmd_id).copyBuffer(from.buffer, to.buffer, vk::BufferCopy { byte_offset, 0, byte_size });
+    }
+
     /**
      * @brief Read bytes from a slot once every recorded write to it has run.
      *
-     * With a recording, it is submitted and waited for first.
+     * With a recording, it is submitted and waited for first. Memory the host
+     * reads slowly is copied to cached memory on the device, except for a few
+     * bytes, or where another queue has the buffer.
+     *
+     * @param compute_isolated Which queue the slot belongs to.
      */
-    void read_slot(GpuDispatchRecorder* recording, const VulkanBufferSlot& slot, void* dest, size_t byte_size, size_t byte_offset = 0)
+    void read_slot(GpuDispatchRecorder* recording, const VulkanBufferSlot& slot, bool compute_isolated, bool copies, void* dest, size_t byte_size, size_t byte_offset = 0)
     {
         if (recording)
             recording->wait();
-        std::memcpy(dest, static_cast<const std::byte*>(slot.mapped_ptr) + byte_offset, byte_size);
+        if (!copies || !reads_by_copy(slot, byte_size)) {
+            std::memcpy(dest, static_cast<const std::byte*>(slot.mapped_ptr) + byte_offset, byte_size);
+            return;
+        }
+
+        auto& relay = Portal::Graphics::get_command_relay();
+        VulkanBufferSlot cached;
+        allocate_slot(relay.get_device(), relay.get_physical_device(), cached, byte_size, {});
+        const auto cmd_id = relay.begin_compute_commands(compute_isolated);
+        record_copy(cmd_id, slot, byte_offset, cached, byte_size);
+        GpuDispatchRecorder::record_closing_barrier(cmd_id);
+        relay.set_host_consumed(cmd_id);
+        relay.submit_and_wait(cmd_id);
+        std::memcpy(dest, cached.mapped_ptr, byte_size);
+        free_slot(relay.get_device(), cached);
     }
 
 } // anonymous namespace
@@ -328,6 +369,9 @@ namespace {
 struct SharedAllocation {
     VulkanBufferSlot slot;
     std::shared_ptr<GpuDispatchRecorder> recording;
+    bool compute_isolated { true };
+    /** Another queue owns the buffer until its owner asks for it again, so no copy is made here. */
+    std::atomic<bool> handed_over { false };
 
     SharedAllocation() = default;
     SharedAllocation(const SharedAllocation&) = delete;
@@ -350,6 +394,38 @@ struct SharedAllocation {
 
 struct SharedOwnerToken { };
 
+/** One piece of cached memory that reading a shared buffer leaves for the next time. */
+struct SpareMemory {
+    std::atomic<VulkanBufferSlot*> kept { nullptr };
+
+    SpareMemory() = default;
+    SpareMemory(const SpareMemory&) = delete;
+    SpareMemory& operator=(const SpareMemory&) = delete;
+
+    ~SpareMemory() { drop(kept.exchange(nullptr, std::memory_order_acq_rel)); }
+
+    static void drop(VulkanBufferSlot* slot)
+    {
+        const std::unique_ptr<VulkanBufferSlot> held(slot);
+        if (auto& relay = Portal::Graphics::get_command_relay(); held && relay.is_initialized())
+            free_slot(relay.get_device(), *held);
+    }
+
+    [[nodiscard]] std::unique_ptr<VulkanBufferSlot> take(size_t byte_size)
+    {
+        std::unique_ptr<VulkanBufferSlot> slot(kept.exchange(nullptr, std::memory_order_acq_rel));
+        if (slot && slot->allocated_bytes >= byte_size)
+            return slot;
+        drop(slot.release());
+        auto& relay = Portal::Graphics::get_command_relay();
+        auto made = std::make_unique<VulkanBufferSlot>();
+        allocate_slot(relay.get_device(), relay.get_physical_device(), *made, byte_size, {});
+        return made;
+    }
+
+    void give_back(std::unique_ptr<VulkanBufferSlot> slot) { drop(kept.exchange(slot.release(), std::memory_order_acq_rel)); }
+};
+
 struct SharedCell {
     std::shared_ptr<SharedAllocation> allocation;
     /** Memory that renewing set aside. It is taken again once nobody else holds it. */
@@ -358,6 +434,24 @@ struct SharedCell {
     uint64_t generation { 0 };
     std::weak_ptr<SharedOwnerToken> owner;
     std::shared_ptr<GpuDispatchRecorder> recording;
+    std::shared_ptr<SpareMemory> spare = std::make_shared<SpareMemory>();
+};
+
+struct HostCopy::State {
+    std::shared_ptr<SharedAllocation> from;
+    std::shared_ptr<SpareMemory> spare;
+    std::unique_ptr<VulkanBufferSlot> to;
+    size_t byte_offset {};
+    size_t byte_size {};
+
+    State() = default;
+    State(const State&) = delete;
+    State& operator=(const State&) = delete;
+    ~State()
+    {
+        if (to)
+            spare->give_back(std::move(to));
+    }
 };
 
 namespace {
@@ -420,7 +514,7 @@ std::function<bool(std::span<std::byte>)> SharedSlot::reader(size_t byte_offset)
     return [allocation = m_cell->allocation, recording = m_cell->recording, byte_offset](std::span<std::byte> destination) {
         if (byte_offset > allocation->slot.allocated_bytes || destination.size() > allocation->slot.allocated_bytes - byte_offset)
             return false;
-        read_slot(recording.get(), allocation->slot, destination.data(), destination.size(), byte_offset);
+        read_slot(recording.get(), allocation->slot, allocation->compute_isolated, !allocation->handed_over.load(std::memory_order_acquire), destination.data(), destination.size(), byte_offset);
         return true;
     };
 }
@@ -436,9 +530,47 @@ std::function<bool(std::span<std::byte>)> SharedSlot::reader(size_t byte_offset,
             return false;
         if (!after->wait())
             return false;
-        read_slot(nullptr, allocation->slot, destination.data(), destination.size(), byte_offset);
+        read_slot(nullptr, allocation->slot, allocation->compute_isolated, !allocation->handed_over.load(std::memory_order_acquire), destination.data(), destination.size(), byte_offset);
         return true;
     };
+}
+
+HostCopy::HostCopy(const SharedSlot& slot, size_t byte_offset, size_t byte_size)
+    : m_state(std::make_shared<State>())
+{
+    if (!slot || byte_offset > slot.m_cell->allocation->slot.allocated_bytes || byte_size > slot.m_cell->allocation->slot.allocated_bytes - byte_offset) {
+        error<std::invalid_argument>(
+            Journal::Component::Yantra,
+            Journal::Context::BufferProcessing,
+            std::source_location::current(),
+            "HostCopy: there is no buffer that holds {} bytes from byte {} on", byte_size, byte_offset);
+    }
+    m_state->from = slot.m_cell->allocation;
+    m_state->spare = slot.m_cell->spare;
+    m_state->byte_offset = byte_offset;
+    m_state->byte_size = byte_size;
+}
+
+bool HostCopy::is_needed() const
+{
+    return reads_by_copy(m_state->from->slot, m_state->byte_size) && !m_state->from->handed_over.load(std::memory_order_acquire);
+}
+
+void HostCopy::record(GpuDispatchRecorder::Piece& piece)
+{
+    m_state->to = m_state->spare->take(m_state->byte_size);
+    record_copy(piece.command(), m_state->from->slot, m_state->byte_offset, *m_state->to, m_state->byte_size);
+    piece.release_after([held = m_state] { });
+}
+
+bool HostCopy::read(std::span<std::byte> destination) const
+{
+    if (destination.size() > m_state->byte_size)
+        return false;
+    const auto* values = m_state->to ? static_cast<const std::byte*>(m_state->to->mapped_ptr)
+                                     : static_cast<const std::byte*>(m_state->from->slot.mapped_ptr) + m_state->byte_offset;
+    std::memcpy(destination.data(), values, destination.size());
+    return true;
 }
 
 struct GpuResourceManager::SharedBuffers {
@@ -724,7 +856,7 @@ void GpuResourceManager::upload_raw(const std::string& key, size_t index, const 
 
 void GpuResourceManager::download(const std::string& key, size_t index, float* dest, size_t byte_size)
 {
-    read_slot(m_recording.get(), unit_for(key).impl->buffers[index], dest, byte_size);
+    read_slot(m_recording.get(), unit_for(key).impl->buffers[index], m_compute_isolated, true, dest, byte_size);
 }
 
 void GpuResourceManager::bind_descriptors_batch(const std::string& key, const std::vector<GpuBufferBinding>& bindings)
@@ -848,14 +980,18 @@ void GpuResourceManager::ensure_shared_buffer(uint32_t set, size_t binding_index
 
     cell.element_type = element_type;
     cell.recording = m_recording;
-    if (held_bytes >= required_bytes)
+    if (held_bytes >= required_bytes) {
+        if (cell.allocation)
+            cell.allocation->handed_over.store(false, std::memory_order_release);
         return;
+    }
 
     auto& relay = Portal::Graphics::get_command_relay();
     const bool gpu_resident = usage_hint == Portal::Graphics::BufferUsageHint::DEVICE
         || usage_hint == Portal::Graphics::BufferUsageHint::COMPUTE;
     auto next = std::make_shared<SharedAllocation>();
     next->recording = m_recording;
+    next->compute_isolated = m_compute_isolated;
     allocate_slot(relay.get_device(), relay.get_physical_device(),
         next->slot, required_bytes, { .recording = m_recording.get(), .piece = m_piece.get() }, Portal::Graphics::to_buffer_usage_flags(usage_hint), gpu_resident);
     cell.allocation = std::move(next);
@@ -985,7 +1121,8 @@ std::shared_ptr<const void> GpuResourceManager::shared_hold(uint32_t set, size_t
 
 void GpuResourceManager::download_shared(uint32_t set, size_t binding_index, void* dest, size_t byte_size)
 {
-    read_slot(m_recording.get(), require_shared_allocation(set, binding_index)->slot, dest, byte_size);
+    const auto allocation = require_shared_allocation(set, binding_index);
+    read_slot(m_recording.get(), allocation->slot, allocation->compute_isolated, !allocation->handed_over.load(std::memory_order_acquire), dest, byte_size);
 }
 
 void GpuResourceManager::upload_shared_raw(uint32_t set, size_t binding_index, const uint8_t* data, size_t byte_size)
@@ -1023,7 +1160,8 @@ void GpuResourceManager::hand_over_shared(uint32_t set, size_t binding_index, Gp
             "GpuResourceManager: a buffer is handed over from a recording, and none is set");
     }
 
-    const vk::Buffer buffer = require_shared_allocation(set, binding_index)->slot.buffer;
+    const auto allocation = require_shared_allocation(set, binding_index);
+    const vk::Buffer buffer = allocation->slot.buffer;
     auto& relay = Portal::Graphics::get_command_relay();
     const auto from = m_recording->command();
     const auto to = next.command();
@@ -1041,6 +1179,7 @@ void GpuResourceManager::hand_over_shared(uint32_t set, size_t binding_index, Gp
         vk::AccessFlagBits2::eNone, vk::AccessFlagBits2::eShaderRead,
         vk::PipelineStageFlagBits2::eComputeShader, vk::PipelineStageFlagBits2::eComputeShader,
         from_family, to_family);
+    allocation->handed_over.store(from_family != to_family, std::memory_order_release);
 }
 
 void GpuResourceManager::set_recording(std::shared_ptr<GpuDispatchRecorder> recording)

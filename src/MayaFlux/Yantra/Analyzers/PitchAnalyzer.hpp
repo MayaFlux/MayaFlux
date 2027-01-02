@@ -360,6 +360,18 @@ public:
         return this->model().buffer(0);
     }
 
+    /** @brief The confidences of the latest run as a tensor on the device, which later runs do not write over. Null before a run. */
+    [[nodiscard]] std::shared_ptr<Kakshya::TensorContainer> confidence_tensor() const
+    {
+        return this->m_model ? this->m_model->tensor(1) : nullptr;
+    }
+
+    /** @brief The pitch scores, or the frequencies, as confidence_tensor gives the confidences. */
+    [[nodiscard]] std::shared_ptr<Kakshya::TensorContainer> score_tensor() const
+    {
+        return this->m_model ? this->m_model->tensor(0) : nullptr;
+    }
+
     /** @brief Frames the latest run left in the device buffers. */
     [[nodiscard]] size_t resident_count() const noexcept
     {

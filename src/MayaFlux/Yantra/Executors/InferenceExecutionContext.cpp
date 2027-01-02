@@ -939,17 +939,14 @@ void InferenceExecutionContext::ensure_memory()
             keep_rows(i, floats);
         }
     }
-    const auto own = [&](InferenceGraph::Value value, BufferUsageHint hint) {
+    const auto own = [&](InferenceGraph::Value value) {
         const auto& place = m_plan->places[value.index];
         if (place.home == InferencePlan::Home::Own) {
-            make_room(OwnSet, place.root, *m_plan->values[value.index].element_count(), hint);
+            make_room(OwnSet, place.root, *m_plan->values[value.index].element_count(), BufferUsageHint::COMPUTE);
         }
     };
-    for (const auto value : m_graph.outputs()) {
-        own(value, BufferUsageHint::COMPUTE_STORAGE);
-    }
-    for (const auto value : m_graph.kept()) {
-        own(value, BufferUsageHint::COMPUTE);
+    for (const auto& list : { m_graph.outputs(), m_graph.kept() }) {
+        std::ranges::for_each(list, own);
     }
 }
 
@@ -1018,6 +1015,7 @@ void InferenceExecutionContext::refuse_outstanding() const
 void InferenceExecutionContext::plan_run()
 {
     refuse_outstanding();
+    m_reading.clear();
     replan();
     ensure_memory();
 }
@@ -1081,6 +1079,19 @@ void InferenceExecutionContext::record()
 void InferenceExecutionContext::submit()
 {
     refuse_outstanding();
+    if (m_run) {
+        for (const auto value : m_graph.outputs()) {
+            const auto& place = m_plan->places[value.index];
+            if (place.home != InferencePlan::Home::Own || m_reading.contains(place.root)) {
+                continue;
+            }
+            const auto back = std::make_shared<ReadBack>(shared_slot(OwnSet, place.root), 0, bytes(*m_plan->values[value.index].element_count()), m_run);
+            if (auto copied = back->record_on(m_recording)) {
+                m_last = std::move(copied);
+                m_reading.emplace(place.root, back);
+            }
+        }
+    }
     static_cast<void>(m_recording->submit());
     m_outstanding = m_last;
     m_busy = true;
@@ -1162,10 +1173,27 @@ std::shared_ptr<RecordedWork> InferenceExecutionContext::work_of(InferenceGraph:
 
 InferenceExecutionContext::Tensor InferenceExecutionContext::tensor(InferenceGraph::Value value) const
 {
+    if (!held_slot(value)) {
+        return nullptr;
+    }
+    auto spec = m_plan->values[value.index];
+    if (std::ranges::count(spec.axes, Kakshya::DataDimension::Role::CHANNEL, &Kakshya::DataDimension::role) > 1) {
+        spec.axes.clear();
+    }
+    return tensor(value, 0, std::move(spec));
+}
+
+InferenceExecutionContext::Tensor InferenceExecutionContext::tensor(InferenceGraph::Value value, uint64_t first, TensorSpec layout) const
+{
     const auto held = held_slot(value);
     if (!held) {
         return nullptr;
     }
+    const auto count = layout.element_count();
+    if (layout.dtype != Kakshya::TensorDType::of<float>() || !layout.is_contiguous() || !count) {
+        fail<std::invalid_argument>(std::source_location::current(), "part of a value is contiguous float32");
+    }
+    refuse_past(value, first, *count);
     const auto& place = m_plan->places[value.index];
     const bool own = place.home == InferencePlan::Home::Own;
     auto& given_out = m_given_out[{ own ? OwnSet : InputSet, own ? place.root : input_index({ .index = place.root }) }];
@@ -1175,25 +1203,42 @@ InferenceExecutionContext::Tensor InferenceExecutionContext::tensor(InferenceGra
         given_out = keep;
     }
     const auto work = work_of(value);
-    auto spec = m_plan->values[value.index];
-    if (std::ranges::count(spec.axes, Kakshya::DataDimension::Role::CHANNEL, &Kakshya::DataDimension::role) > 1) {
-        spec.axes.clear();
+    const auto back = work ? std::make_shared<ReadBack>(held, bytes(first), bytes(*count), work) : nullptr;
+    return Kakshya::TensorContainer::holding(std::move(layout),
+        { .address = held.address() + bytes(first), .keep = std::move(keep),
+            .read = back ? [back](std::span<std::byte> destination) { return back->read(destination); } : held.reader(bytes(first)),
+            .work = back ? work->with_values(back) : nullptr });
+}
+
+void InferenceExecutionContext::refuse_past(InferenceGraph::Value value, uint64_t first, uint64_t count) const
+{
+    const uint64_t whole = *m_plan->values[value.index].element_count();
+    if (first > whole || count > whole - first) {
+        fail<std::invalid_argument>(std::source_location::current(), "value {} has {} elements, and {} from {} on were asked for", value.index, whole, count, first);
     }
-    return Kakshya::TensorContainer::holding(std::move(spec),
-        { .address = held.address(), .keep = std::move(keep), .read = held.reader(0, work), .work = work });
 }
 
 std::vector<float> InferenceExecutionContext::read(InferenceGraph::Value value)
+{
+    return held_slot(value) ? read(value, 0, *m_plan->values[value.index].element_count()) : std::vector<float> {};
+}
+
+std::vector<float> InferenceExecutionContext::read(InferenceGraph::Value value, uint64_t first, uint64_t count)
 {
     const auto held = held_slot(value);
     if (!held) {
         return {};
     }
-    std::vector<float> out(*m_plan->values[value.index].element_count());
-    if (!held.reader(0, work_of(value))(std::as_writable_bytes(std::span(out)))) {
-        return {};
+    refuse_past(value, first, count);
+    std::vector<float> out(count);
+    const auto destination = std::as_writable_bytes(std::span(out));
+    const auto& place = m_plan->places[value.index];
+    if (const auto back = m_reading.find(place.root); back != m_reading.end() && place.home == InferencePlan::Home::Own && first == 0) {
+        return back->second->read(destination) ? out : std::vector<float> {};
     }
-    return out;
+    const auto work = work_of(value);
+    const bool done = work ? ReadBack(held, bytes(first), bytes(count), work).read(destination) : held.reader(bytes(first))(destination);
+    return done ? out : std::vector<float> {};
 }
 
 std::vector<float> InferenceExecutionContext::run(std::span<const float> values)

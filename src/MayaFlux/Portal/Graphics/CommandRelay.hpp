@@ -172,6 +172,16 @@ public:
          */
         [[nodiscard]] bool wait(const Piece& piece);
 
+        /**
+         * @brief Put a piece behind those pushed so far, from any thread, and leave command() open.
+         *
+         * For work that only has to follow a piece that was pushed, such as the copy of its result. What
+         * command() holds runs after it.
+         *
+         * @throws std::invalid_argument When the two disagree about compute isolation.
+         */
+        void push_behind(const std::shared_ptr<Piece>& piece);
+
         /** @brief True once the piece has completed or failed. Never waits and submits nothing. */
         [[nodiscard]] bool is_complete(const Piece& piece) const;
 
@@ -226,6 +236,8 @@ public:
 
     private:
         [[nodiscard]] bool has_open_command() const { return m_cmd.load(std::memory_order_acquire) != INVALID_COMMAND_BUFFER; }
+
+        void refuse_other_queue(const Piece& piece) const;
 
         /** @brief End the recording of a piece and put it behind the others. */
         void append(const std::shared_ptr<Piece>& piece);

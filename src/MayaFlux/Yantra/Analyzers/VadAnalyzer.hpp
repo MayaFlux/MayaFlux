@@ -284,6 +284,11 @@ public:
         return this->model().buffer(0);
     }
 
+    /** @brief The probabilities of the latest run as a tensor on the device, which later runs do not write over. Null before a run. */
+    [[nodiscard]] std::shared_ptr<Kakshya::TensorContainer> probability_tensor() const
+    {
+        return this->m_model ? this->m_model->tensor(0) : nullptr;
+    }
     /**
      * @brief Where Silero's recurrent output of the latest run is on the device, SileroVadModel::hidden_width values per chunk.
      * @return Empty for an exported model.

@@ -384,10 +384,10 @@ public:
         return add(std::move(layer), std::move(from), {}, {}, std::vector<Number>(numbers));
     }
 
-    /** @brief Give a value memory of its own, so that it can be read after a run. */
+    /** @brief Give a value memory of its own, so that it can be read after a run or taken by something else on the device. */
     void keep(Value value);
 
-    /** @brief As keep, in memory the host reads fast. */
+    /** @brief As keep, and name it as a result of the model. InferenceExecutionContext::submit sends it to the host with the run. */
     void output(Value value);
 
     /**

@@ -167,16 +167,29 @@ void CommandRelay::Recording::push(const std::shared_ptr<Piece>& piece)
     if (!piece)
         return;
 
-    if (piece->m_compute_isolated != m_compute_isolated) {
+    refuse_other_queue(*piece);
+    close_command();
+    append(piece);
+}
+
+void CommandRelay::Recording::push_behind(const std::shared_ptr<Piece>& piece)
+{
+    if (!piece)
+        return;
+
+    refuse_other_queue(*piece);
+    append(piece);
+}
+
+void CommandRelay::Recording::refuse_other_queue(const Piece& piece) const
+{
+    if (piece.m_compute_isolated != m_compute_isolated) {
         error<std::invalid_argument>(
             Journal::Component::Portal,
             Journal::Context::API,
             std::source_location::current(),
             "CommandRelay: a piece and its recording must agree on compute isolation");
     }
-
-    close_command();
-    append(piece);
 }
 
 void CommandRelay::Recording::release_after(std::function<void()> release)

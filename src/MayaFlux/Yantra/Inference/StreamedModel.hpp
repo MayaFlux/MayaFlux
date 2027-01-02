@@ -113,6 +113,16 @@ public:
     /** @brief The device buffer of a value, by its place in the source. It exists from this call on and the next run writes it again. */
     [[nodiscard]] SharedSlot buffer(size_t value);
 
+    /**
+     * @brief What the latest run gave of a value, as a tensor on the device that later runs do not write over.
+     *
+     * For another model on the same kind of queue, or anything else that takes a tensor. Null before a run.
+     */
+    [[nodiscard]] std::shared_ptr<Kakshya::TensorContainer> tensor(size_t value) const;
+
+    /** @brief Samples from one result to the next. */
+    [[nodiscard]] size_t hop_size() const noexcept { return m_hop; }
+
     /** @brief Results the latest run left in the device buffers. */
     [[nodiscard]] size_t resident_count() const noexcept { return m_resident; }
 

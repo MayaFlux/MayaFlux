@@ -203,6 +203,11 @@ SharedSlot StreamedModel::buffer(size_t value)
     return m_context.slot(m_values[value]);
 }
 
+std::shared_ptr<Kakshya::TensorContainer> StreamedModel::tensor(size_t value) const
+{
+    return m_resident > 0 && value < m_values.size() ? m_context.tensor(m_values[value]) : nullptr;
+}
+
 size_t StreamedModel::pending() const noexcept
 {
     const size_t given = next_result() * m_hop;

@@ -9,6 +9,10 @@
  * @brief The ViTPose++ small body pose network run on the GPU, 17 joints for each person crop.
  */
 
+namespace MayaFlux::Kakshya {
+class TensorContainer;
+}
+
 namespace MayaFlux::Yantra {
 
 /**
@@ -107,6 +111,18 @@ public:
      * @throws std::out_of_range When the latest run had no such person.
      */
     [[nodiscard]] std::vector<float> heatmaps(uint32_t person);
+
+    /**
+     * @brief The heatmaps of the latest run as a tensor on the device, [people, joints, rows, columns].
+     *
+     * It is a result of its own, which later runs do not write over, and another model on the same kind of
+     * queue takes it where it lies.
+     *
+     * @param person One person alone, [1, joints, rows, columns]. Everybody when left out.
+     * @return Null when the latest run had nobody.
+     * @throws std::out_of_range When there is no such person.
+     */
+    [[nodiscard]] std::shared_ptr<Kakshya::TensorContainer> heatmap_tensor(std::optional<uint32_t> person = std::nullopt);
 
     /**
      * @brief The device buffer of the latest run's heatmaps, every person's in turn.

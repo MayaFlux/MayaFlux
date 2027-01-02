@@ -331,6 +331,14 @@ struct VitPoseModel::Impl {
 
     [[nodiscard]] size_t map_floats() const { return static_cast<size_t>(joints) * k_cells; }
 
+    void refuse_absent(uint32_t person) const
+    {
+        if (person >= people) {
+            error<std::out_of_range>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(), "VitPoseModel: the latest run had {} people, so there is no person {}", people, person);
+        }
+    }
+
     /** @param crops A span of values or a device address. */
     template <typename Crops>
     void submit(Crops crops, uint32_t count)
@@ -432,6 +440,17 @@ std::optional<std::vector<VitPoseModel::Joints>> VitPoseModel::collect()
     return out;
 }
 
+std::shared_ptr<Kakshya::TensorContainer> VitPoseModel::heatmap_tensor(std::optional<uint32_t> person)
+{
+    if (m_impl->people == 0) {
+        return nullptr;
+    }
+    const uint32_t first = person.value_or(0);
+    m_impl->refuse_absent(first);
+    return m_impl->context.tensor(m_impl->network.heatmaps, first * m_impl->map_floats(),
+        Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), { person ? 1 : m_impl->people, m_impl->joints, heatmap_height, heatmap_width }, "heatmaps"));
+}
+
 SharedSlot VitPoseModel::heatmap_buffer()
 {
     return m_impl->context.slot(m_impl->network.heatmaps);
@@ -439,14 +458,8 @@ SharedSlot VitPoseModel::heatmap_buffer()
 
 std::vector<float> VitPoseModel::heatmaps(uint32_t person)
 {
-    if (person >= m_impl->people) {
-        error<std::out_of_range>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-            std::source_location::current(), "VitPoseModel: the latest run had {} people, so there is no person {}",
-            m_impl->people, person);
-    }
-    const auto all = m_impl->context.read(m_impl->network.heatmaps);
-    const auto first = all.begin() + static_cast<std::ptrdiff_t>(person * m_impl->map_floats());
-    return { first, first + static_cast<std::ptrdiff_t>(m_impl->map_floats()) };
+    m_impl->refuse_absent(person);
+    return m_impl->context.read(m_impl->network.heatmaps, person * m_impl->map_floats(), m_impl->map_floats());
 }
 
 } // namespace MayaFlux::Yantra

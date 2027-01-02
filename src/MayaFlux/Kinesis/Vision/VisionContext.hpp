@@ -215,8 +215,7 @@ struct PoseAnalysis {
      *        [crops, joints, rows, columns].
      *
      * A crop is a candidate box, so the crops are not always the people that were kept. Held on the
-     * device and read when first used. It belongs to the model, so the next run overwrites it. Null when
-     * nothing was read.
+     * device and read when first used. Later runs do not write over it. Null when nothing was read.
      */
     std::shared_ptr<Kakshya::TensorContainer> heatmaps;
 };

@@ -163,8 +163,8 @@ public:
      * @brief One feature plane of the latest frame as a tensor held on the device.
      *
      * A float32 tensor named "features_" and the plane, of shape [256, rows, columns], so a plane of stride 4 is
-     * 256 channels of the frame's quarter size. The planes are numbered as features() numbers them. It is read when
-     * first used and the next frame overwrites it.
+     * 256 channels of the frame's quarter size. The planes are numbered as features() numbers them. It is a result of
+     * its own, which the next frame does not write over, and another model on the same kind of queue takes it where it lies.
      *
      * @param plane 0 to 4.
      * @throws std::invalid_argument When plane is out of range.

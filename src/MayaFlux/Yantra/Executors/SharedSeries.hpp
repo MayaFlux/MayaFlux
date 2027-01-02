@@ -2,6 +2,7 @@
 
 #include "GpuDispatchCore.hpp"
 
+#include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
 #include "MayaFlux/Portal/Forma/Plot/SeriesSource.hpp"
 
@@ -79,25 +80,41 @@ public:
      * @param recorder Where the piece was pushed.
      * @param open_to_others True when what reads the result may record behind the piece without being told to: nobody
      *        outside the library holds the recorder, and only pieces are pushed to it.
+     * @param values What brings the result to the host, for a tensor whose holder may read it. is_complete and wait are then of
+     *        that too, so whoever reads it after them waits for nothing.
      */
-    RecordedWork(std::shared_ptr<GpuDispatchRecorder> recorder, std::shared_ptr<GpuDispatchRecorder::Piece> piece, bool open_to_others = false)
+    RecordedWork(std::shared_ptr<GpuDispatchRecorder> recorder, std::shared_ptr<GpuDispatchRecorder::Piece> piece, bool open_to_others = false,
+        std::shared_ptr<Kakshya::DeviceWork> values = nullptr)
         : m_recorder(std::move(recorder))
         , m_piece(std::move(piece))
         , m_open_to_others(open_to_others)
+        , m_values(std::move(values))
     {
+    }
+
+    /** @brief The same work, with what brings its result to the host. */
+    [[nodiscard]] std::shared_ptr<RecordedWork> with_values(std::shared_ptr<Kakshya::DeviceWork> values) const
+    {
+        return std::make_shared<RecordedWork>(m_recorder, m_piece, m_open_to_others, std::move(values));
     }
 
     [[nodiscard]] bool is_complete() override
     {
-        return !start() || m_recorder->is_complete(*m_piece);
+        if (!start()) {
+            return true;
+        }
+        return m_values ? m_values->is_complete() : m_recorder->is_complete(*m_piece);
     }
 
-    [[nodiscard]] bool wait() override { return m_recorder->wait(*m_piece); }
+    [[nodiscard]] bool wait() override { return m_values ? m_values->wait() : m_recorder->wait(*m_piece); }
 
     /** @brief Put it on the queue without waiting for it. False when that failed. */
     [[nodiscard]] bool start() { return m_piece->is_submitted() || m_recorder->start(*m_piece); }
 
     [[nodiscard]] const std::shared_ptr<GpuDispatchRecorder>& recorder() const noexcept { return m_recorder; }
+
+    /** @brief True once it is on the queue. */
+    [[nodiscard]] bool is_submitted() const noexcept { return m_piece->is_submitted(); }
 
     /** @brief True when its submission failed, so nothing was written. */
     [[nodiscard]] bool has_failed() const noexcept { return m_piece->has_failed(); }
@@ -109,6 +126,108 @@ private:
     std::shared_ptr<GpuDispatchRecorder> m_recorder;
     std::shared_ptr<GpuDispatchRecorder::Piece> m_piece;
     bool m_open_to_others;
+    std::shared_ptr<Kakshya::DeviceWork> m_values;
+};
+
+/**
+ * @class ReadBack
+ * @brief Values that recorded work writes, on their way to the host.
+ *
+ * Nothing is copied before the values are asked for, by is_complete, wait or read, from any
+ * thread. The copy then goes behind the work, in the same submission where that has not been
+ * made yet. Few values are read without one.
+ */
+class ReadBack final : public Kakshya::DeviceWork {
+public:
+    /**
+     * @param slot Buffer the work writes.
+     * @param byte_offset Where in it the values begin.
+     * @param byte_size How many bytes they are.
+     * @param after The work.
+     */
+    ReadBack(const SharedSlot& slot, size_t byte_offset, size_t byte_size, std::shared_ptr<RecordedWork> after)
+        : m_copy(slot, byte_offset, byte_size)
+        , m_after(std::move(after))
+    {
+    }
+
+    /**
+     * @brief Put the copy on a recorder now, for one whose thread this is.
+     * @return What follows the copy, or nothing when it is recorded already or none is needed.
+     */
+    std::shared_ptr<RecordedWork> record_on(const std::shared_ptr<GpuDispatchRecorder>& recorder)
+    {
+        return m_copy.is_needed() && begins() && put_on(recorder, [&](const auto& piece) { recorder->push(piece); }) ? m_copied : nullptr;
+    }
+
+    [[nodiscard]] bool is_complete() override
+    {
+        return !start() || (m_copied ? m_copied->is_complete() : m_after->is_complete());
+    }
+
+    /** @brief Wait for the values. False when the work or the copy failed. */
+    [[nodiscard]] bool wait() override { return start() && (m_copied ? m_copied->wait() : m_after->wait()); }
+
+    /** @brief Wait for the values and take them. */
+    [[nodiscard]] bool read(std::span<std::byte> destination) { return wait() && m_copy.read(destination); }
+
+private:
+    enum State : uint8_t {
+        Idle,
+        Beginning,
+        Recorded,
+        Failed
+    };
+
+    /** True for the one caller that records the copy. Any other waits until it has. */
+    bool begins()
+    {
+        uint8_t state = Idle;
+        if (m_state.compare_exchange_strong(state, Beginning, std::memory_order_acq_rel)) {
+            return true;
+        }
+        m_state.wait(Beginning, std::memory_order_acquire);
+        return false;
+    }
+
+    template <typename Push>
+    bool put_on(const std::shared_ptr<GpuDispatchRecorder>& recorder, Push push)
+    {
+        uint8_t state = Failed;
+        try {
+            const auto piece = recorder->begin_piece();
+            m_copy.record(*piece);
+            push(piece);
+            m_copied = std::make_shared<RecordedWork>(recorder, piece);
+            state = Recorded;
+        } catch (const std::exception& why) {
+            MF_ERROR(Journal::Component::Yantra, Journal::Context::BufferProcessing, "Values could not be copied to the host: {}", why.what());
+        }
+        m_state.store(state, std::memory_order_release);
+        m_state.notify_all();
+        return state == Recorded;
+    }
+
+    bool start()
+    {
+        if (m_state.load(std::memory_order_acquire) == Idle && !m_copy.is_needed()) {
+            return m_after->start();
+        }
+        if (begins()) {
+            auto recorder = m_after->recorder();
+            if (m_after->is_submitted()) {
+                recorder = std::make_shared<GpuDispatchRecorder>(recorder->compute_isolated());
+                recorder->set_host_consumed();
+            }
+            static_cast<void>(put_on(recorder, [&](const auto& piece) { recorder->push_behind(piece); }));
+        }
+        return m_state.load(std::memory_order_acquire) == Recorded && !m_after->has_failed() && m_copied->start();
+    }
+
+    HostCopy m_copy;
+    std::shared_ptr<RecordedWork> m_after;
+    std::shared_ptr<RecordedWork> m_copied;
+    std::atomic<uint8_t> m_state { Idle };
 };
 
 /**
