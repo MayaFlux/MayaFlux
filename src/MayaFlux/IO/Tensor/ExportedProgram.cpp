@@ -70,7 +70,8 @@ namespace {
         if (size < 0) {
             throw Malformed("a tensor has a negative extent");
         }
-        return { .size = static_cast<uint64_t>(size), .free = kind == "as_expr", .by_values = {} };
+        const bool free = kind == "as_expr";
+        return { .size = static_cast<uint64_t>(size), .free = free, .by_values = {}, .expression = free ? held->at("expr_str").get<std::string>() : std::string {} };
     }
 
     int64_t fixed_int(const Json& value)

@@ -127,7 +127,9 @@ enum class KernelTemplate : uint8_t {
                 ///< Run r is read at r * source_stride and written at r * result_stride, so a map also copies,
                 ///< cuts and places. Op is the function: ScaleOffset for none, Abs, Sqrt, Exp, Log, Tanh, Clip
                 ///< (between first and second), Pow (to the power first), Relu, Sigmoid, Gelu, GeluTanh, Silu,
-                ///< Hardswish, Elu, LeakyRelu or Softplus. result may be source when the strides are equal.
+                ///< Hardswish, Elu, LeakyRelu, Softplus, Sin, Cos, Tan, Asin, Acos, Atan, Sinh, Cosh, Erf, Floor,
+                ///< Ceil, Round (halves to even), Trunc, Sign, Expm1, IsNan or IsInf. result may be source when the
+                ///< strides are equal.
     StridedPair, ///< Two float tensors combined into one of up to four axes, one thread per element. Always
                  ///< addressed. Bindings in order: a, b and result (FLOAT32). Push constants: four extents of
                  ///< the result, the last varying fastest, four strides of a, four of b and count (UINT32),
@@ -474,6 +476,10 @@ enum class KernelOp : uint8_t {
     LeakyRelu, ///< x above 0, else first * x
     Softplus, ///< log(1 + exp(first * x)) / first
     Erf, ///< The error function
+    Sign, ///< -1, 0 or 1
+    Expm1, ///< exp(x) - 1
+    IsNan, ///< 1 where x is not a number, else 0
+    IsInf, ///< 1 where x is infinite, else 0
 };
 
 /**

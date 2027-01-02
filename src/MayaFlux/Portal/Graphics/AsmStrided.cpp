@@ -284,6 +284,36 @@ namespace {
                 return wave(x, 1.0F);
             case KernelOp::Erf:
                 return erf(x);
+            case KernelOp::Floor:
+                return call("Floor", x);
+            case KernelOp::Ceil:
+                return call("Ceil", x);
+            case KernelOp::Round:
+                return call("RoundEven", x);
+            case KernelOp::Trunc:
+                return call("Trunc", x);
+            case KernelOp::Sign:
+                return pick(above(x, zero), one, pick(below(x, zero), f(-1.0F), x));
+            case KernelOp::Tan:
+                return fdiv(wave(x, 0.0F), wave(x, 1.0F));
+            case KernelOp::Asin:
+                return within_one(x, angle(x, beside(x)));
+            case KernelOp::Acos:
+                return within_one(x, angle(beside(x), x));
+            case KernelOp::Atan:
+                return pick(is_nan(x), x, angle(x, one));
+            case KernelOp::Sinh:
+                return sinh(x);
+            case KernelOp::Cosh: {
+                const auto [half, rest] = halved_exponentials(x);
+                return fadd(half, rest);
+            }
+            case KernelOp::Expm1:
+                return pick(below(call("FAbs", x), f(0.5F)), fmul(x, polynomial(x, k_expm1)), fsub(call("Exp", x), one));
+            case KernelOp::IsNan:
+                return pick(is_nan(x), one, zero);
+            case KernelOp::IsInf:
+                return pick(ins("%bool", "OpIEqual", { size_bits(x), u(k_infinite) }), one, zero);
             case KernelOp::Clip:
                 return call("FMin", call("FMax", x, number(6)), number(7));
             case KernelOp::Pow:
@@ -321,6 +351,40 @@ namespace {
         }
 
         Id held_between(const Id& x, const Id& least, const Id& most) { return ins("%f32", "OpExtInst", { "%glsl", "FClamp", x, least, most }); }
+
+        /** 1/n! from the ninth down, which times x make exp(x) - 1 of a small x. */
+        static constexpr std::array k_expm1 { 2.7557319e-6F, 2.4801587e-5F, 1.9841270e-4F, 1.3888889e-3F, 8.3333333e-3F, 4.1666667e-2F, 1.6666667e-1F, 0.5F, 1.0F };
+        static constexpr uint32_t k_infinite = 0x7f800000U;
+
+        /** The bits of a float without its sign, which order as the sizes do. What is not a number is above infinity. */
+        Id size_bits(const Id& x) { return ins("%u32", "OpBitwiseAnd", { ins("%u32", "OpBitcast", { x }), u(0x7fffffffU) }); }
+        Id is_nan(const Id& x) { return ins("%bool", "OpUGreaterThan", { size_bits(x), u(k_infinite) }); }
+
+        /** The other leg of a right triangle with a long side of 1. */
+        Id beside(const Id& x) { return call("Sqrt", call("FMax", fmul(fsub(f(1.0F), x), fadd(f(1.0F), x)), f(0.0F))); }
+
+        /** A value where x is from -1 to 1, and not a number elsewhere. */
+        Id within_one(const Id& x, const Id& value)
+        {
+            return pick(ins("%bool", "OpFOrdLessThanEqual", { call("FAbs", x), f(1.0F) }), value, ins("%f32", "OpBitcast", { u(0x7fc00000U) }));
+        }
+
+        /** exp(|x|) / 2 and exp(-|x|) / 2, by the root of the exponential so that the half overflows only where it has to. */
+        std::pair<Id, Id> halved_exponentials(const Id& x)
+        {
+            const Id root = call("Exp", fmul(call("FAbs", x), f(0.5F)));
+            const Id half = exact(fmul(exact(fmul(root, f(0.5F))), root));
+            return { half, fdiv(f(0.25F), half) };
+        }
+
+        Id sinh(const Id& x)
+        {
+            constexpr std::array near { 2.7557319e-6F, 1.9841270e-4F, 8.3333333e-3F, 1.6666667e-1F, 1.0F };
+            const auto [half, rest] = halved_exponentials(x);
+            const Id size = fsub(half, rest);
+            const Id far = pick(below(x, f(0.0F)), fneg(size), size);
+            return pick(below(call("FAbs", x), f(1.0F)), fmul(x, polynomial(fmul(x, x), near)), far);
+        }
 
         /** tanh, held where it is 1 in a float, since the built-in one may overflow far out. */
         Id bounded_tanh(const Id& x) { return call("Tanh", held_between(x, f(-10.0F), f(10.0F))); }

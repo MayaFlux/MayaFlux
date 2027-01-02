@@ -59,6 +59,34 @@ namespace {
             return KernelOp::Cos;
         case Activation::Erf:
             return KernelOp::Erf;
+        case Activation::Floor:
+            return KernelOp::Floor;
+        case Activation::Ceil:
+            return KernelOp::Ceil;
+        case Activation::Round:
+            return KernelOp::Round;
+        case Activation::Truncate:
+            return KernelOp::Trunc;
+        case Activation::Sign:
+            return KernelOp::Sign;
+        case Activation::Tan:
+            return KernelOp::Tan;
+        case Activation::Asin:
+            return KernelOp::Asin;
+        case Activation::Acos:
+            return KernelOp::Acos;
+        case Activation::Atan:
+            return KernelOp::Atan;
+        case Activation::Sinh:
+            return KernelOp::Sinh;
+        case Activation::Cosh:
+            return KernelOp::Cosh;
+        case Activation::Expm1:
+            return KernelOp::Expm1;
+        case Activation::IsNan:
+            return KernelOp::IsNan;
+        case Activation::IsInfinite:
+            return KernelOp::IsInf;
         }
         detail::refuse("Map has no such function");
     }

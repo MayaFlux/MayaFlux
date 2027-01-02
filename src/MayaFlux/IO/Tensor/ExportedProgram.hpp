@@ -54,6 +54,8 @@ struct ExportedExtent {
     bool free { false };
     /** What the file calls an extent that depends on the values, such as how many are not zero. Its size is then 0. */
     std::string by_values {};
+    /** What the file calls a free extent. Those of one name are as long as each other for every input. */
+    std::string expression {};
 };
 
 /**

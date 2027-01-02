@@ -44,7 +44,7 @@ The file holds the weights and the structure of the model. The library reads it 
 - A length written into the model as a number, or taken from a shape and turned into one, fixes it.
 - A model that begins with a recurrent layer keeps the length of its example. With a convolution ahead of the LSTM the length stays free.
 
-A mask or a count of positions made in `forward` from `x.shape` follows the length, and so does a table of positions cut to it, up to the end of the table.
+A mask or a count of positions made in `forward` from `x.shape`, or from the shape of something computed from it such as the frames of a convolution, follows the length, and so does a table of positions cut to it, up to the end of the table.
 
 **Tokens.** A model that begins with an embedding takes whole numbers. `run` and `set` take them as floats, and a tensor of integers goes into a `TensorInferenceOperation` as it is:
 
@@ -54,6 +54,8 @@ const std::vector<float> next = language.run(std::vector { 5.0F, 17.0F, 2.0F });
 ```
 
 A number past the end of the table gives values that are not a number.
+
+**Single numbers.** An input without axes, such as the time of a diffusion step, takes one value and has the shape `{ 1 }` in `set`.
 
 **The file** is read without running any code in it, so a model from somewhere else cannot do anything but compute. Its weights are also there for `load_tensors`, by the names they have in `state_dict()`.
 
@@ -65,8 +67,8 @@ A number past the end of the table gives values that are not a number.
 
 ```text
 'activations.pt2': 2 of the model's 4 steps cannot run:
-  sinh.default: this operator is not supported (model.py line 14: return torch.sinh(x) + torch.atan(x + 1.0))
-  atan.default: this operator is not supported (model.py line 14: return torch.sinh(x) + torch.atan(x + 1.0))
+  lgamma.default: this operator is not supported (model.py line 14: return torch.lgamma(x) + torch.digamma(x + 1.0))
+  digamma.default: this operator is not supported (model.py line 14: return torch.lgamma(x) + torch.digamma(x + 1.0))
 ```
 
 ```cpp
@@ -75,6 +77,22 @@ if (!model) {
     std::cout << model.error() << "\n";
 }
 ```
+
+PyTorch can often write such an operator out in simpler ones. Name those that were refused, as the message does, and save the model again:
+
+```python
+refused = {"logsumexp.default", "addcmul.default"}
+
+table = torch.export.default_decompositions()
+for operator in list(table.keys()):
+    if str(operator).removeprefix("aten.") not in refused:
+        del table[operator]
+torch.export.save(program.run_decompositions(table), "model.pt2")
+```
+
+Name only those. Attention, normalisation and recurrent layers run much faster whole than written out.
+
+A step whose result nobody reads is no reason to refuse a model, whatever it is.
 
 ---
 
@@ -346,15 +364,15 @@ Many large models are published in half precision, and nothing is lost for those
 | Layers | `Embedding`, `Linear`, `Conv1d`, `Conv2d` and `Conv3d` with groups, `ConvTranspose1d`, `ConvTranspose2d` and `ConvTranspose3d`, `LSTM`, `GRU` and `RNN` of any number of layers, one way or both, with their last state, up to 768 wide, and `proj_size` |
 | Attention | `scaled_dot_product_attention`, causal, with a mask of true and false or of numbers, or with none, and what is built on it, such as `MultiheadAttention` and `TransformerEncoder` |
 | Normalisation | `LayerNorm`, `GroupNorm`, `BatchNorm`, weight normalisation |
-| Functions | `relu`, `relu6`, `leaky_relu`, `prelu`, `elu`, `gelu`, `silu`, `hardswish`, `hardsigmoid`, `hardtanh`, `softplus`, `glu`, `selu`, `mish`, `sigmoid`, `log_sigmoid`, `tanh`, `sin`, `cos`, `erf`, `softmax`, `log_softmax`, `log`, `log2`, `log10`, `log1p`, `exp`, `sqrt`, `rsqrt`, `square`, `pow` by a number, `reciprocal`, `abs`, `clamp` |
-| Arithmetic | `+`, `-`, `*`, `/`, `//`, `%`, `maximum` and `minimum` of tensors, weights and numbers, broadcast as in PyTorch, and in place |
-| Products | `matmul`, `@`, `bmm` and `mm`, in batches that broadcast, and `einsum` of any number of tensors with its axes named by letters or an ellipsis, so attention may be written out by hand |
-| Masks | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&`, `\|`, `~`, `masked_fill`, `where`, and masks made in `forward` with `ones`, `zeros`, `full`, `arange`, `linspace`, `tril` and `triu`, at the length of the input |
+| Functions | `relu`, `relu6`, `leaky_relu`, `prelu`, `elu`, `gelu`, `silu`, `hardswish`, `hardsigmoid`, `hardtanh`, `softplus`, `glu`, `selu`, `mish`, `sigmoid`, `log_sigmoid`, `tanh`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `erf`, `softmax`, `log_softmax`, `log`, `log2`, `log10`, `log1p`, `exp`, `expm1`, `sqrt`, `rsqrt`, `square`, `pow` by a number or of one, `reciprocal`, `abs`, `sign`, `clamp`, `floor`, `ceil`, `round`, `trunc` |
+| Arithmetic | `+`, `-`, `*`, `/`, `//`, `%`, `fmod`, `maximum` and `minimum` of tensors, weights and numbers, broadcast as in PyTorch, and in place |
+| Products | `matmul`, `@`, `bmm`, `mm`, `addmm` and `outer`, in batches that broadcast, and `einsum` of any number of tensors with its axes named by letters or an ellipsis, so attention may be written out by hand. `cdist` of any order from 1 up, and `mse_loss` |
+| Masks | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&`, `\|`, `~`, `logical_xor`, `any`, `all`, `isnan`, `isinf`, `masked_fill`, `where`, and masks made in `forward` with `ones`, `zeros`, `full`, `new_ones`, `new_zeros`, `new_full`, `empty`, `fill_`, `arange`, `linspace`, `tril` and `triu`, at the length of the input |
 | Spectra | `torch.fft`: `fft`, `rfft` and their inverses, over one axis, planes or volumes, with `fftshift` and `ifftshift`. `stft` and `istft` of up to 4096 points with any fixed window, over half the spectrum or all of it, `hann_window`, `hamming_window`, and complex numbers by `abs`, `angle`, `real`, `imag`, `view_as_real`, `view_as_complex`, `conj` and products |
-| Over axes | `sum`, `mean`, `std`, `var`, `amax`, `amin`, `max` and `min` with their places, `argmax`, `argmin`, `cumsum`, `cumprod`, `cummax`, `cummin`, `sort`, `argsort` and `topk` of any size, and `norm` and `normalize` of any order from 0 up |
+| Over axes | `sum`, `prod`, `mean`, `std`, `var`, `amax`, `amin`, `max` and `min` with their places, `argmax`, `argmin`, `cumsum`, `cumprod`, `cummax`, `cummin`, `diff`, `sort`, `argsort` and `topk` of any size, and `norm` and `normalize` of any order from 0 up |
 | Pooling and size | `max_pool` and `avg_pool` in one, two and three dimensions, `adaptive_avg_pool` to 1, and `interpolate` to any size or by any factor: `linear`, `bilinear`, `trilinear`, `bicubic` and `nearest`, with `align_corners` or without. An axis whose length varies is resized by whole factors. `grid_sample` of planes, `bilinear`, `bicubic` and `nearest`, and of volumes by the first and the last, with every edge |
-| Padding | `pad` with a number, `reflect`, `replicate` and `circular`, over any axes |
-| Shape | `view`, `reshape`, `flatten`, `transpose`, `t`, `permute`, `squeeze`, `unsqueeze`, `expand`, `expand_as`, `cat`, `stack`, `meshgrid`, `chunk`, `split`, `repeat`, `tile`, `repeat_interleave`, `flip`, `roll`, slices with any step and single indices, from the start or from the end, and picking by place with `index_select`, `gather` and a tensor as an index |
+| Padding | `pad` with a number, `reflect`, `replicate` and `circular`, over any axes, and convolutions with `padding='same'` or `'valid'` |
+| Shape | `view`, `reshape`, `flatten`, `transpose`, `t`, `permute` and `movedim` of any number of axes, `squeeze`, `unsqueeze`, `expand`, `expand_as`, `broadcast_tensors`, `cat`, `stack`, `meshgrid`, `chunk`, `split`, `unbind`, `unfold`, `repeat`, `tile`, `repeat_interleave`, `flip`, `roll`, slices with any step and single indices, from the start or from the end, and picking by place with `index_select`, `gather` and a tensor as an index |
 | Writing by place | `scatter`, `scatter_add`, `scatter_reduce`, `index_add`, `index_copy`, `index_fill`, `index_put` and assignment to a tensor or a mask as an index, in place or not, and `one_hot`. Of two values for one place the last is written, and they add up where you ask for it |
 | As many as the values say | `nonzero`, `where` with a mask alone, `masked_select` and a mask as an index, over an input whose first axis may vary. See below |
 
@@ -367,7 +385,9 @@ def forward(self, x):
 
 This model has four outputs: the places, the values, and then the count of each, in the order of the results they belong to. Inside the model, functions of each element, dense layers, normalisation and softmax over the rows keep the count, and `sum`, `mean`, `amax` and `amin` read only what is there. Anything else that would read the room behind, such as `sort`, is refused.
 
-Inputs are float32 or whole numbers, such as tokens. Everything runs in float32, so a whole number is exact up to 16777216, and weights of another element type are converted.
+Inputs are float32 or whole numbers, such as tokens. Everything runs in float32, so a whole number is exact up to 16777216, and weights of another element type are converted. `float16`, `bfloat16` and `float64` inside a model are float32 here too: a model that changes to half precision gives the digits PyTorch rounds away.
+
+A change to whole numbers cuts toward zero, as in PyTorch. Where a model cuts a number it computes, one that lies within rounding of a whole number may fall on the other side of it than in PyTorch.
 
 ---
 

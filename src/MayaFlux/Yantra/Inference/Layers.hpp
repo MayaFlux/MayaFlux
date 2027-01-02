@@ -35,7 +35,21 @@ enum class Activation : uint8_t {
     Clamp, ///< first is the least and second the most
     Sin, ///< To 1e-7 as far as 10000, to 1e-6 as far as 100000, and of less use past that, as floats lie further apart
     Cos, ///< As Sin
-    Erf ///< The error function
+    Erf, ///< The error function
+    Floor, ///< The whole number at or below
+    Ceil, ///< The whole number at or above
+    Round, ///< The nearest whole number, a half going to the even one
+    Truncate, ///< The whole number toward zero
+    Sign, ///< -1, 0 or 1
+    Tan, ///< Sin over Cos
+    Asin, ///< Not a number outside -1 to 1
+    Acos, ///< As Asin
+    Atan,
+    Sinh,
+    Cosh,
+    Expm1, ///< exp(x) - 1, without losing the digits of a small x
+    IsNan, ///< 1 where x is not a number, else 0
+    IsInfinite ///< 1 where x is endless either way, else 0
 };
 
 /**
