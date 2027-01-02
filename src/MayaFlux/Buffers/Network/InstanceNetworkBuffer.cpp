@@ -16,7 +16,7 @@ namespace MayaFlux::Buffers {
 
 namespace {
 
-    std::string layered_instance_fragment(const std::string& named)
+    Portal::Graphics::ShaderFile layered_instance_fragment(const Portal::Graphics::ShaderFile& named)
     {
         if (named.empty() || named == "triangle.frag.spv" || named == "instance_textured.frag.spv") {
             return "instance_layered.frag.spv";

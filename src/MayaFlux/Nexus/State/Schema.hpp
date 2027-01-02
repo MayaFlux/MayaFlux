@@ -6,10 +6,36 @@
 #include "MayaFlux/Nexus/Fabric.hpp"
 #include "MayaFlux/Nexus/Pheme/Attachment.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
+#include "MayaFlux/Transitive/IO/Serializer.hpp"
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 #include "MayaFlux/Transitive/Reflect/FunctionCall.hpp"
 
 #include <nlohmann/json.hpp>
+
+namespace MayaFlux::IO {
+
+/** @brief A shader that starts at main is its name alone, as before there was a choice. */
+template <>
+struct Serializer<Portal::Graphics::ShaderFile> {
+    static nlohmann::json to_json(const Portal::Graphics::ShaderFile& file)
+    {
+        if (file.entry_point == "main") {
+            return file.name();
+        }
+        return { { "path", file.name() }, { "entry_point", file.entry_point } };
+    }
+
+    static void from_json(const nlohmann::json& j, Portal::Graphics::ShaderFile& out)
+    {
+        if (j.is_object()) {
+            out = { j.at("path").get<std::string>(), j.value("entry_point", "main") };
+        } else {
+            out = j.get<std::string>();
+        }
+    }
+};
+
+}
 
 namespace MayaFlux::Nexus::State {
 
@@ -39,7 +65,9 @@ namespace MayaFlux::Nexus::State {
  *       in 0.6.0.
  *   8 - an attachment may name another entity as its holder in place of a buffer, and says
  *       whether it turns its buffer. A wiring may hold a FreeRoutine factory
- *       or a script, condition triggers with their token, and name its worker
+ *       or a script, condition triggers with their token, and name its worker.
+ *       A render sink's shader is its file name, or an object of path and
+ *       entry_point where it starts at another function than main
  */
 inline constexpr uint32_t k_schema_version = 8;
 
@@ -196,9 +224,9 @@ MF_DESCRIBE(AudioSinkRecord)
 struct RenderSinkRecord {
     std::string fn_name;
     std::string window;
-    std::string vertex_shader;
-    std::string fragment_shader;
-    std::string geometry_shader;
+    Portal::Graphics::ShaderFile vertex_shader;
+    Portal::Graphics::ShaderFile fragment_shader;
+    Portal::Graphics::ShaderFile geometry_shader;
     std::string default_texture_binding;
     Portal::Graphics::PrimitiveTopology topology { Portal::Graphics::PrimitiveTopology::POINT_LIST };
     Portal::Graphics::PolygonMode polygon_mode { Portal::Graphics::PolygonMode::FILL };

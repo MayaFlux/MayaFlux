@@ -64,6 +64,13 @@ struct ShaderConfig {
         : shader_path(std::move(path))
     {
     }
+    /** @brief A file and the function of it to start at. */
+    template <std::same_as<Portal::Graphics::ShaderFile> File>
+    ShaderConfig(const File& file)
+        : shader_path(file.name())
+        , entry_point(file.entry_point)
+    {
+    }
     ShaderConfig(const Portal::Graphics::ShaderSpec& spec)
         : shader_id(Portal::Graphics::get_shader_foundry().load_shader(spec))
         , push_constant_size(spec.push_constant_bytes)
@@ -302,6 +309,14 @@ public:
      * @param shader_path New shader path
      */
     void set_shader(const std::string& shader_path);
+
+    /** @brief As above, and starts at the function the file names. */
+    template <std::same_as<Portal::Graphics::ShaderFile> File>
+    void set_shader(const File& file)
+    {
+        m_config.entry_point = file.entry_point;
+        set_shader(file.name());
+    }
 
     /**
      * @brief Get current shader path

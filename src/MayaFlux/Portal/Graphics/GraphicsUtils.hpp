@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ShaderFile.hpp"
+
 #include "MayaFlux/Kakshya/NDData/ImageData.hpp"
 #include "MayaFlux/Kinesis/Viewport/Scissor.hpp"
 
@@ -384,9 +386,9 @@ struct RenderConfig {
      * destination.
      */
     std::vector<std::shared_ptr<ImageTarget>> target_images;
-    std::string vertex_shader;
-    std::string fragment_shader;
-    std::string geometry_shader;
+    ShaderFile vertex_shader;
+    ShaderFile fragment_shader;
+    ShaderFile geometry_shader;
     std::string default_texture_binding;
     PrimitiveTopology topology { PrimitiveTopology::POINT_LIST };
     PolygonMode polygon_mode { PolygonMode::FILL };

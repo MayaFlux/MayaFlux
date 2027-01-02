@@ -28,7 +28,7 @@ namespace {
     constexpr uint32_t k_alpha_cutoff_constant = 15;
 
 
-    std::string layered_fragment(const std::string& named)
+    Portal::Graphics::ShaderFile layered_fragment(const Portal::Graphics::ShaderFile& named)
     {
         if (named.empty() || named == "mesh_network.frag.spv" || named == "mesh_network_textured.frag.spv") {
             return "mesh_network_layered.frag.spv";

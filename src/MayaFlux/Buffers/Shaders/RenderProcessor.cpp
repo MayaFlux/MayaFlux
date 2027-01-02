@@ -37,35 +37,33 @@ RenderProcessor::RenderProcessor(const ShaderConfig& config)
     m_shader_id = Portal::Graphics::get_shader_foundry().load_shader(config.shader_path, Portal::Graphics::ShaderStage::VERTEX, config.entry_point);
 }
 
-void RenderProcessor::set_fragment_shader(const std::string& fragment_path)
+void RenderProcessor::replace_shader(Portal::Graphics::ShaderID& held, const Portal::Graphics::ShaderFile& file, Portal::Graphics::ShaderStage stage)
 {
     auto& foundry = Portal::Graphics::get_shader_foundry();
-    const auto previous = std::exchange(m_fragment_shader_id,
-        foundry.load_shader(fragment_path, Portal::Graphics::ShaderStage::FRAGMENT));
+    const auto previous = std::exchange(held, foundry.load_shader(file.name(), stage, file.entry_point));
     if (previous != Portal::Graphics::INVALID_SHADER)
         foundry.destroy_shader(previous);
     invalidate_pipelines();
 }
 
-void RenderProcessor::set_geometry_shader(const std::string& geometry_path)
+void RenderProcessor::set_fragment_shader(const Portal::Graphics::ShaderFile& fragment)
 {
-    auto& foundry = Portal::Graphics::get_shader_foundry();
-    m_geometry_shader_id = foundry.load_shader(geometry_path, Portal::Graphics::ShaderStage::GEOMETRY);
-    invalidate_pipelines();
+    replace_shader(m_fragment_shader_id, fragment, Portal::Graphics::ShaderStage::FRAGMENT);
 }
 
-void RenderProcessor::set_tess_control_shader(const std::string& tess_control_path)
+void RenderProcessor::set_geometry_shader(const Portal::Graphics::ShaderFile& geometry)
 {
-    auto& foundry = Portal::Graphics::get_shader_foundry();
-    m_tess_control_shader_id = foundry.load_shader(tess_control_path, Portal::Graphics::ShaderStage::TESS_CONTROL);
-    invalidate_pipelines();
+    replace_shader(m_geometry_shader_id, geometry, Portal::Graphics::ShaderStage::GEOMETRY);
 }
 
-void RenderProcessor::set_tess_eval_shader(const std::string& tess_eval_path)
+void RenderProcessor::set_tess_control_shader(const Portal::Graphics::ShaderFile& tess_control)
 {
-    auto& foundry = Portal::Graphics::get_shader_foundry();
-    m_tess_eval_shader_id = foundry.load_shader(tess_eval_path, Portal::Graphics::ShaderStage::TESS_EVALUATION);
-    invalidate_pipelines();
+    replace_shader(m_tess_control_shader_id, tess_control, Portal::Graphics::ShaderStage::TESS_CONTROL);
+}
+
+void RenderProcessor::set_tess_eval_shader(const Portal::Graphics::ShaderFile& tess_eval)
+{
+    replace_shader(m_tess_eval_shader_id, tess_eval, Portal::Graphics::ShaderStage::TESS_EVALUATION);
 }
 
 RenderProcessor::ActiveLane::ActiveLane(RenderProcessor& owner, Lane& lane)
@@ -539,7 +537,7 @@ void RenderProcessor::disable_depth_test()
 
 bool RenderProcessor::set_destination_shader(
     const std::shared_ptr<Portal::Graphics::ImageTarget>& target,
-    const std::string& fragment,
+    const Portal::Graphics::ShaderFile& fragment,
     const std::unordered_map<uint32_t, uint32_t>& constants)
 {
     auto* lane = find_lane(target);
@@ -549,13 +547,8 @@ bool RenderProcessor::set_destination_shader(
         return false;
     }
 
-    auto& foundry = Portal::Graphics::get_shader_foundry();
-    const auto previous = std::exchange(lane->fragment,
-        foundry.load_shader(fragment, Portal::Graphics::ShaderStage::FRAGMENT));
-    if (previous != Portal::Graphics::INVALID_SHADER)
-        foundry.destroy_shader(previous);
     lane->constants = constants;
-    invalidate_pipelines();
+    replace_shader(lane->fragment, fragment, Portal::Graphics::ShaderStage::FRAGMENT);
     return lane->fragment != Portal::Graphics::INVALID_SHADER;
 }
 

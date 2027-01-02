@@ -63,10 +63,11 @@ public:
         release_bound_images();
     }
 
-    void set_geometry_shader(const std::string& geometry_path);
-    void set_tess_control_shader(const std::string& tess_control_path);
-    void set_tess_eval_shader(const std::string& tess_eval_path);
-    void set_fragment_shader(const std::string& fragment_path);
+    void set_geometry_shader(const Portal::Graphics::ShaderFile& geometry);
+    void set_tess_control_shader(const Portal::Graphics::ShaderFile& tess_control);
+    void set_tess_eval_shader(const Portal::Graphics::ShaderFile& tess_eval);
+    void set_fragment_shader(const Portal::Graphics::ShaderFile& fragment);
+
     /**
      * @brief Make a window the only destination of this processor.
      *
@@ -416,7 +417,7 @@ public:
      */
     bool set_destination_shader(
         const std::shared_ptr<Portal::Graphics::ImageTarget>& target,
-        const std::string& fragment,
+        const Portal::Graphics::ShaderFile& fragment,
         const std::unordered_map<uint32_t, uint32_t>& constants = {});
 
     /**
@@ -711,6 +712,9 @@ private:
         bool mill_current {};
         uint32_t milled_count {};
     };
+
+    /** Load a shader in place of the one held, let go of that and rebuild the pipelines. */
+    void replace_shader(Portal::Graphics::ShaderID& held, const Portal::Graphics::ShaderFile& file, Portal::Graphics::ShaderStage stage);
 
     Portal::Graphics::ShaderID m_geometry_shader_id = Portal::Graphics::INVALID_SHADER;
     Portal::Graphics::ShaderID m_tess_control_shader_id = Portal::Graphics::INVALID_SHADER;

@@ -119,6 +119,8 @@ A `.comp` file is one of four routes to a compiled shader. `ShaderFoundry::load_
 
 **Several kernels in one file.** As with `clCreateKernel(program, "name")`, you can name the function to start at: `foundry.load_shader("kernels.spv", ShaderStage::COMPUTE, "blur")`, or `GpuComputeConfig::entry_point`. SPIR-V made from HLSL or Slang holds them by name. A GLSL source with no `main` works too, with one workgroup size and one push constant block for all of its functions.
 
+For drawing, a shader in a `RenderConfig` is a file name, or a name and a function: `.fragment_shader = { "ribbons.spv", "shade_wet" }`. The setters of `RenderProcessor` take the same.
+
 #### ShaderSpec: shaders without GLSL
 
 `ShaderSpec` is a plain value type that describes a compute shader. `ShaderFoundry::load_shader(spec)` generates, compiles and caches it by content hash, so the same spec returns the same `ShaderID` at no cost. The result is always a compute shader with entry point `main`. It is the closest thing to OpenCL's built-in functions: you name the operation instead of writing the kernel.
