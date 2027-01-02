@@ -21,6 +21,8 @@ class InferenceExecutionContext;
 struct InferenceConfig : OperationConfig {
     /** The .pt2 file of the model, from the working directory or the project root. Naming another loads it on the next run. */
     std::string model_path;
+    /** Keep the weights in half precision, for a model that is large or was published so. See InferenceGraph::halve_weights. */
+    bool half_weights { false };
 };
 
 MF_DESCRIBE(InferenceConfig)
@@ -94,7 +96,7 @@ namespace detail {
  * @class InferenceOperation
  * @brief Runs a model exported from PyTorch, in a matrix, a chain, a pipeline or a view.
  *
- * Its one setting is the file. The model takes one input and gives one output,
+ * Its settings are the file and how its weights are kept. The model takes one input and gives one output,
  * which is a tensor of the shape it has in PyTorch:
  * @code
  * auto detector = std::make_shared<DataInferenceOperation>(InferenceConfig { {}, "models/detector.pt2" });

@@ -72,7 +72,7 @@ void HeldModel::share_recording(std::shared_ptr<GpuDispatchRecorder> recording)
 std::vector<uint64_t> HeldModel::prepare(const InferenceConfig& config, const std::vector<uint64_t>& shape)
 {
     const std::string& path = config.model_path;
-    if (!m_loaded || m_loaded->path != path) {
+    if (!m_loaded || m_loaded->path != path || m_loaded->context.graph().halves_weights() != config.half_weights) {
         m_loaded.reset();
         if (path.empty()) {
             refuse(std::source_location::current(), "no model is named; set model_path to a .pt2 file");
@@ -85,6 +85,7 @@ std::vector<uint64_t> HeldModel::prepare(const InferenceConfig& config, const st
             refuse(std::source_location::current(), "'{}' has {} inputs and {} outputs, and this operation takes one and gives {}",
                 path, model->graph.inputs().size(), model->graph.outputs().size(), m_any_outputs ? "any number" : "one");
         }
+        model->graph.halve_weights(config.half_weights);
         m_loaded = std::unique_ptr<Loaded>(new Loaded { .path = path, .context = InferenceExecutionContext(*model, m_recording) });
     }
 

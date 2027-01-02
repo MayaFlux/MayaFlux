@@ -4,6 +4,7 @@
 #include "TensorKernels/Stages.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Kakshya/NDData/SmallFloat.hpp"
 
 namespace MayaFlux::Yantra {
 
@@ -119,6 +120,61 @@ namespace {
             return std::nullopt;
         }
         return GroupsPC { .per_row = narrow(product(result, axis + 1, result.size())), .local = element_workgroup, .rows = 0 };
+    }
+
+    /**
+     * Which weights only kernels that take halves read. A part begins at a word of the whole, and the two are read alike.
+     */
+    [[nodiscard]] std::vector<uint8_t> may_be_halved(const InferenceGraph& graph)
+    {
+        const auto& weights = graph.weights();
+        std::vector<uint8_t> may(weights.size(), graph.halves_weights() ? 1 : 0);
+        if (!graph.halves_weights()) {
+            return may;
+        }
+        std::vector<uint32_t> whole(weights.size());
+        std::vector<uint8_t> read(weights.size(), 0);
+        for (uint32_t i = 0; i < weights.size(); ++i) {
+            const auto* part = std::get_if<InferenceGraph::Part>(&weights[i].from);
+            whole[i] = part && part->of.index < i ? whole[part->of.index] : i;
+            if (std::holds_alternative<std::shared_ptr<Kakshya::TensorContainer>>(weights[i].from) || (part && part->first % 2 != 0)) {
+                may[whole[i]] = 0;
+            }
+        }
+        for (const auto& step : graph.steps()) {
+            const bool takes = std::holds_alternative<Linear>(step.layer) || std::holds_alternative<Lookup>(step.layer)
+                || std::holds_alternative<Conv1d>(step.layer) || std::holds_alternative<Conv2d>(step.layer);
+            for (size_t at = 0; at < step.weights.size(); ++at) {
+                const uint32_t weight = whole[step.weights[at].index];
+                read[weight] = 1;
+                if (at > 0 || !takes) {
+                    may[weight] = 0;
+                }
+            }
+        }
+        for (uint32_t i = 0; i < weights.size(); ++i) {
+            may[i] = may[whole[i]] && read[whole[i]] ? 1 : 0;
+        }
+        return may;
+    }
+
+    /** Whether every value has a half next to it. */
+    [[nodiscard]] bool fits_halves(const Kakshya::TensorData& tensor)
+    {
+        constexpr float largest = 65504.0F;
+        bool fits = false;
+        const auto view = tensor.access();
+        return view && with_float32(*view, [&](std::span<const float> values) {
+            fits = std::ranges::all_of(values, [](float value) { return std::abs(value) <= largest; });
+        }).empty()
+            && fits;
+    }
+
+    [[nodiscard]] std::vector<uint16_t> halved(std::span<const float> values)
+    {
+        std::vector<uint16_t> out(values.size());
+        std::ranges::transform(values, out.begin(), &Kakshya::float_to_half);
+        return out;
     }
 
     /** The stages of one step, given where everything it reads and writes lies. */
@@ -572,6 +628,7 @@ void InferenceExecutionContext::upload_weights(const Kakshya::TensorSet& weights
     };
     std::vector<Placed> placed;
     std::vector<size_t> sizes;
+    const auto halves = may_be_halved(m_graph);
 
     for (size_t i = 0; i < m_graph.weights().size(); ++i) {
         const auto& weight = m_graph.weights()[i];
@@ -580,7 +637,7 @@ void InferenceExecutionContext::upload_weights(const Kakshya::TensorSet& weights
                 fail<std::invalid_argument>(std::source_location::current(), "weight {} is part of weight {}, which was not made before it", i, part->of.index);
             }
             const Packed whole = m_weights[part->of.index];
-            m_weights.push_back({ .buffer = whole.buffer, .offset = whole.offset + part->first, .address = whole.address });
+            m_weights.push_back({ .buffer = whole.buffer, .offset = whole.offset + (whole.half ? part->first / 2 : part->first), .address = whole.address, .half = whole.half });
             continue;
         }
         if (const auto* held = std::get_if<Tensor>(&weight.from)) {
@@ -592,11 +649,13 @@ void InferenceExecutionContext::upload_weights(const Kakshya::TensorSet& weights
         if (!values) {
             fail<std::invalid_argument>(std::source_location::current(), "the graph has let go of the values of weight {}", i);
         }
-        const size_t count = TensorKernels::detail::element_count(values->spec().shape);
+        const bool half = halves[i] != 0 && fits_halves(*values);
+        const size_t elements = TensorKernels::detail::element_count(values->spec().shape);
+        const size_t count = half ? (elements + 1) / 2 : elements;
         if (sizes.empty() || (sizes.back() > 0 && sizes.back() + count > k_weight_buffer_floats)) {
             sizes.push_back(0);
         }
-        m_weights.push_back({ .buffer = sizes.size() - 1, .offset = sizes.back() });
+        m_weights.push_back({ .buffer = sizes.size() - 1, .offset = sizes.back(), .half = half });
         placed.push_back({ .values = values, .weight = i });
         sizes.back() += (count + 3) / 4 * 4;
     }
@@ -610,7 +669,14 @@ void InferenceExecutionContext::upload_weights(const Kakshya::TensorSet& weights
         const Packed at = m_weights[weight];
         const auto view = values->access();
         const std::string why = view
-            ? with_float32(*view, [&](std::span<const float> floats) { upload_shared_part(WeightSet, at.buffer, bytes(at.offset), std::as_bytes(floats)); })
+            ? with_float32(*view, [&](std::span<const float> floats) {
+                  if (at.half) {
+                      const auto halves_of_it = halved(floats);
+                      upload_shared_part(WeightSet, at.buffer, bytes(at.offset), std::as_bytes(std::span(halves_of_it)));
+                  } else {
+                      upload_shared_part(WeightSet, at.buffer, bytes(at.offset), std::as_bytes(floats));
+                  }
+              })
             : std::string { "holds nothing that can be read" };
         if (!why.empty()) {
             fail<std::invalid_argument>(std::source_location::current(), "weight {}, '{}', {}", weight, values->spec().name, why);
@@ -959,6 +1025,9 @@ InferenceExecutionContext::Tensor InferenceExecutionContext::weight(InferenceGra
     if (at.address != 0) {
         fail<std::invalid_argument>(std::source_location::current(), "weight {} is part of one that another context holds", weight.index);
     }
+    if (at.half) {
+        fail<std::invalid_argument>(std::source_location::current(), "weight {} is kept in half precision, and a graph takes float32", weight.index);
+    }
     const auto lies_in = shared_slot(WeightSet, at.buffer);
     return Kakshya::TensorContainer::holding(TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), source.shape),
         { .address = weight_address(weight.index), .keep = lies_in.hold(), .read = lies_in.reader(bytes(at.offset)) });
@@ -1215,6 +1284,11 @@ std::vector<DependencyStage> InferenceExecutionContext::stages_of(uint32_t index
         make.numbers.push_back(m_planned_numbers[number.index]);
     }
     std::visit(make, step.layer);
+    if (!step.weights.empty() && m_weights[step.weights.front().index].half) {
+        for (auto& stage : stages) {
+            stage = with_half_weights(std::move(stage));
+        }
+    }
     return stages;
 }
 

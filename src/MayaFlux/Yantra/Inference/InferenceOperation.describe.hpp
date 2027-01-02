@@ -14,6 +14,7 @@ struct Description<::MayaFlux::Yantra::InferenceConfig> {
     {
         return std::tuple {
             Member<&::MayaFlux::Yantra::InferenceConfig::model_path> { "model_path" },
+            Member<&::MayaFlux::Yantra::InferenceConfig::half_weights> { "half_weights" },
         };
     }
 };

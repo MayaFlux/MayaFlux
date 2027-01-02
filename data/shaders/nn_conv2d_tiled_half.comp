@@ -1,0 +1,5 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+#define WEIGHTS_IN_HALF
+#include "include/nn_conv2d_tiled.glsl"

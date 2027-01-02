@@ -449,6 +449,20 @@ public:
     void drop_unread();
 
     /**
+     * @brief Keep weights on the device in half precision, which takes half the memory. Off unless asked for.
+     *
+     * For a model whose weights are too large for a card, or that was published in half precision, in which case
+     * nothing is lost. Any other loses what a half cannot hold, about 3 digits being left. It is not faster.
+     *
+     * Those a Linear, a Lookup, a Conv1d or a Conv2d reads are halved, which in a large model is nearly all. Biases and
+     * the weights of other layers stay float32, as does one with a value past 65504 and what is computed from them all.
+     *
+     * Set it before a context is made.
+     */
+    void halve_weights(bool halve = true) { m_halves_weights = halve; }
+    [[nodiscard]] bool halves_weights() const noexcept { return m_halves_weights; }
+
+    /**
      * @brief How much more scratch memory a plan may take to run steps at the same time.
      *
      * Steps that need nothing of each other run together where their values do not share
@@ -503,6 +517,7 @@ private:
     uint32_t m_values { 0 };
     uint32_t m_numbers { 0 };
     float m_concurrency_memory { 1.25F };
+    bool m_halves_weights { false };
 };
 
 MF_DESCRIBE(InferenceGraph::Stream)

@@ -323,6 +323,16 @@ const auto plane = first.tensor(features, 3 * cells, TensorSpec::contiguous(Tens
 const std::vector<float> values = first.read(features, 3 * cells, cells);
 ```
 
+**Large models.** Weights take most of the memory of a large model. Ask for them in half precision before you make the context:
+
+```cpp
+auto model = *read_exported_model("large.pt2");
+model.graph.halve_weights();
+InferenceExecutionContext context(model);
+```
+
+Many large models are published in half precision, and nothing is lost for those. Others keep about three digits of each weight, so compare the results once. Dense, lookup and plain convolution layers read their weights so, which is nearly all there are, and everything is still computed in float32. It saves memory and no time. For an operation it is `InferenceConfig::half_weights`.
+
 `tensor` gives a value as a `TensorContainer` that stays on the device until something reads it. As long as you hold it, later runs write elsewhere, and it outlives the context. Any thread may read it. `slot` gives the buffer itself to anything else that shares the recording. The next run writes that one again. Call `prepare()` first to have it before the first run.
 
 ---

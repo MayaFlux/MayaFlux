@@ -279,6 +279,9 @@ public:
      * @brief A weight as a tensor on the device, to be given to another graph on the same kind of queue.
      *
      * It holds the memory, so it outlives this context.
+     *
+     * @throws std::invalid_argument When there is no such weight, or it is kept in half precision, which another graph
+     *         does not read. See InferenceGraph::halve_weights.
      */
     [[nodiscard]] MAYAFLUX_API Tensor weight(InferenceGraph::Weight weight) const;
 
@@ -373,6 +376,8 @@ private:
         size_t offset {};
         /** Where it lies when that is not in a buffer of this context. */
         uint64_t address {};
+        /** In half precision, two values to each float of offset. */
+        bool half { false };
     };
 
     void upload_weights(const Kakshya::TensorSet& weights);

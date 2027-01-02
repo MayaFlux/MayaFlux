@@ -1202,6 +1202,26 @@ namespace detail {
 }
 
 /**
+ * @brief The same stage over weights in half precision, two to a 32-bit word with the earlier in its low bits.
+ *
+ * Only how the weights are stored changes. The kernel widens each as it reads it and computes in float32, and
+ * the bias, the input and the result stay float32.
+ *
+ * @param stage What linear_stage, conv1d_stage, conv2d_stage or lookup_stage gave.
+ * @throws std::invalid_argument For a stage of any other kernel.
+ */
+[[nodiscard]] inline DependencyStage with_half_weights(DependencyStage stage)
+{
+    static constexpr std::array kernels { linear_shader, conv1d_shader, conv2d_shader, conv2d_tiled_shader, lookup_shader };
+    auto& path = stage.config.shader_path;
+    if (!std::ranges::contains(kernels, std::string_view(path), [](const char* kernel) { return std::string_view(kernel); })) {
+        detail::refuse("Weights in half precision are read by Linear, Conv1d, Conv2d and Lookup");
+    }
+    path.insert(path.find('.'), "_half");
+    return stage;
+}
+
+/**
  * @brief One nn_groups dispatch: the workgroups of a later stage, whose indirect_groups they are, from a count on the device.
  * @param pc Device addresses of the count, a float, and of three uint32, and how a row is made of invocations.
  */
